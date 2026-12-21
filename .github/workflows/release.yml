@@ -1,0 +1,69 @@
+name: Release installer
+
+# Builds FrameRefine-Setup.exe for each new version and attaches it to a
+# GitHub release. A version that already has a release is left alone.
+on:
+  push:
+    branches: [main, scale-button]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-installer
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version
+        id: version
+        run: |
+          $manifest=(Get-Content extension/manifest.json -Raw | ConvertFrom-Json).version
+          foreach($project in 'desktop/FrameRefine.csproj','setup/FrameRefine-Setup.csproj'){
+            $version=([xml](Get-Content $project -Raw)).Project.PropertyGroup.Version
+            if($version -ne $manifest){throw "$project is $version but the extension is $manifest"}
+          }
+          $tags=@(gh release list --limit 200 --json tagName --jq '.[].tagName')
+          if($LASTEXITCODE){throw 'Could not list releases'}
+          "tag=v$manifest" >> $env:GITHUB_OUTPUT
+          "exists=$(($tags -contains "v$manifest").ToString().ToLower())" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-dotnet@v4
+        if: steps.version.outputs.exists == 'false'
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        if: steps.version.outputs.exists == 'false'
+        with:
+          node-version: 24
+      - name: Test and build
+        if: steps.version.outputs.exists == 'false'
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          node tests/dynamic-fps.cjs
+          node tests/render-size.cjs
+          ./tools/build.ps1
+          $check=Join-Path $env:RUNNER_TEMP 'installer-check'
+          $process=Start-Process dist/FrameRefine-Setup.exe -ArgumentList '--extract',$check -Wait -PassThru
+          if($process.ExitCode -or -not (Test-Path "$check/FrameRefine.exe")){throw 'The installer package is incomplete'}
+      - name: Publish release
+        if: steps.version.outputs.exists == 'false'
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $tag='${{ steps.version.outputs.tag }}'
+          $hash=(Get-FileHash dist/FrameRefine-Setup.exe).Hash.ToLower()
+          $notes="Windows x64 installer with the desktop app and browser extension.`n`n1. Quit FrameRefine from its tray menu.`n2. Run **FrameRefine-Setup.exe**.`n3. Reload FrameRefine on your browser's extensions page and refresh video tabs.`n`nThe installer is unsigned.`n`nSHA-256: ``$hash``"
+          $options=@('--target','${{ github.sha }}','--title',"FrameRefine $($tag.Substring(1)) for Windows",'--notes',$notes)
+          # Versions outside main are previews, so the stable download stays Latest.
+          if('${{ github.ref_name }}' -ne 'main'){$options+='--prerelease'}
+          gh release create $tag dist/FrameRefine-Setup.exe @options
