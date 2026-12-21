@@ -104,6 +104,9 @@ public partial class Dashboard: Window
                 case "startup":ToggleStartup(m.Value.GetBoolean());Refresh();break;
                 case "folder":Open("extension");break;
                 case "scale":owner.PressScale();break;
+                case "update":
+                    if(UpdateReady)Process.Start(new ProcessStartInfo(UpdateFile){UseShellExecute=true,WindowStyle=ProcessWindowStyle.Minimized});
+                    break;
                 case "togglePair":owner.TogglePair();break;
                 case "toggleFG":owner.Toggle(true);break;
                 case "toggleUpscale":owner.Toggle(false);break;
@@ -116,12 +119,14 @@ public partial class Dashboard: Window
         gpu=owner.Current?.State=="Active"?Gpu.Read():"—";
         Refresh();
     }
+    static readonly string UpdateFile=Path.Combine(Base,"Finish-Update.cmd");
+    static bool UpdateReady=>File.Exists(Path.Combine(Base,"FrameRefine.dll.new")) && File.Exists(UpdateFile);
     void Refresh()
     {
         if(!ready || !IsVisible || view?.CoreWebView2==null)return;
         string data=JsonSerializer.Serialize(new{owner.Settings,owner.Online,owner.Enabled,owner.PowerAllowed,
             stats=owner.Current,owner.LsfgActive,owner.LsfgStatus,owner.CaptureHint,owner.Error,
-            startup=File.Exists(StartupPath),owner.Connections,owner.Scale,gpu,residual=owner.Model},Bridge.Json);
+            startup=File.Exists(StartupPath),owner.Connections,owner.Scale,UpdateReady,gpu,residual=owner.Model},Bridge.Json);
         if(last==data)return;
         view.CoreWebView2.PostWebMessageAsJson(data);
         last=data;

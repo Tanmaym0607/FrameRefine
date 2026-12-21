@@ -18,6 +18,7 @@
     let last,interval=1000/30,tick=0,hz=60,measured=0,skips=0,received=0;
     let rates,prevExtra=0;
     let levelCap=3,effort=2,lastReport=0,prevCount=0,good=0,selected;
+    let current,arrived=0,drawn='';
     const times=[];
     function refresh(now){
       const elapsed=now-tick;
@@ -34,10 +35,30 @@
       requestAnimationFrame(refresh);
     }
     requestAnimationFrame(refresh);
+    // Paused videos and slides send one frame. Draw it again once the model is
+    // ready or a setting changes, without generated frames.
+    setInterval(()=>{
+      if(!player || !current || engine.busy || performance.now()-arrived<350)return;
+      const level=FrameRefineEngine.levelFor(current.mode,levelCap);
+      const key=[engine.networks[level===1?8:16]?.status,engine.refiner?.hash,current.mode,current.preset,current.upscale,current.compare,current.split,current.indicator,grid].join('/');
+      if(drawn===key)return;
+      drawn=key;
+      engine.resetHistory();
+      engine.process(source,{upscale:current.upscale,ow:width,oh:height,level,effort,rate:1,interval,compare:current.compare,split:current.split,
+        stable:current.mode==='max' && current.preset==='stability',player,white,nativeFit:!!nativeWidth});
+      engine.device.queue.onSubmittedWorkDone().then(()=>{
+        indicator.update(current.indicator,level,false,0,0,current);
+        send('shown');
+        send('stats',{metrics:{state:'Paused',reason:'Enhanced still · '+engine.modelName,source:source.videoWidth+' × '+source.videoHeight,
+          output:width+' × '+height,adapter:engine.adapter,mode:current.upscale===false?'FG':FrameRefineEngine.modes[level],refresh:hz,hdr,model:engine.modelName}});
+      });
+    },150);
     bridge.addEventListener('message',event=>{
       if('residual' in event.data){engine.setResidual(event.data.residual);return;}
+      if(event.data.still){current=event.data.settings;return;}
       const {timestamp,settings,half}=event.data;
       settings.lsfgActive=event.data.lsfgActive;
+      current=settings;arrived=performance.now();drawn='';
       if(grid!==half){
         texture?.destroy();
         grid=half;

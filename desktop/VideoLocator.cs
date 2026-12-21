@@ -48,10 +48,14 @@ sealed unsafe class VideoLocator
             // Scrolling or a layout change moves the page around the picture.
             if(RingChanged(shown)){Restart();return null;}
             idle=inside?0:idle+1;
-            if(idle>(playing?100:20)){Restart();return null;}
+            if(!playing && idle>20){Restart();return null;}
         }
         if(ticks<6)return Current;
         var found=Find(playing);
+        // Slides, test patterns and talks can hold one picture for minutes. Once
+        // the browser reports playback, look for the shape of a player instead.
+        if(found==null && Current==null && playing && ticks>=10 && ticks%5==0)found=FindStill();
+        else if(found==null && Current==null && playing && ticks>=10)return null;
         if(found is not {} next){stable=0;return Current;}
         stable=Near(next,candidate,3)?stable+1:0;
         candidate=next;
@@ -142,6 +146,63 @@ sealed unsafe class VideoLocator
         var r=Snap(best);
         double aspect=(double)r.Width/r.Height;
         return r.Width>=240 && r.Height>=136 && aspect is >.4 and <4.6?r:null;
+    }
+
+    readonly record struct Run(int Line,int From,int To);
+    static readonly double[] Shapes=[16/9.0,4/3.0,21/9.0,2.39,1.85,2.0,1.0,9/16.0];
+    // Compare across two pixels. Zoomed pages blend the edge itself.
+    // Long straight steps: rows when across is false, columns when true.
+    List<Run> Runs(bool across)
+    {
+        const int pitchAlong=8;
+        int lines=(across?width:height)-1,length=across?height:width;
+        var runs=new List<Run>();
+        for(int line=2;line<lines;line++){
+            int from=-1,last=-1;
+            for(int a=2;a<=length+32;a+=pitchAlong){
+                bool strong=a<length && (across?Math.Abs(Luma(line-2,a)-Luma(line+1,a)):Math.Abs(Luma(a,line-2)-Luma(a,line+1)))>5;
+                if(strong){if(from<0)from=a;last=a;}
+                else if(from>=0 && a-last>24){
+                    if(last-from>=(across?170:300))runs.Add(new(line,from,last+pitchAlong));
+                    from=-1;
+                }
+            }
+            if(runs.Count>1500)break;
+        }
+        return runs;
+    }
+    Rectangle? FindStill()
+    {
+        var rows=Runs(false);
+        Rectangle best=default;
+        foreach(var top in rows)foreach(var bottom in rows){
+            int h=bottom.Line-top.Line;
+            if(h<170)continue;
+            // One line can run on into buttons beside the player. The sides and
+            // the shape decide.
+            int left=Math.Max(top.From,bottom.From),right=Math.Min(top.To,bottom.To);
+            if(right-left<300 || (long)(right-left+48)*h<=(long)best.Width*best.Height)continue;
+            if((long)(right-left)*h<.12*width*height)continue;
+            int l=Side(left,top.Line,bottom.Line),r=Side(right,top.Line,bottom.Line);
+            if(l<0 || r<0 || r-l<300)continue;
+            double shape=(r-l)/(double)h;
+            if(!Array.Exists(Shapes,s=>Math.Abs(shape/s-1)<.012))continue;
+            if((long)(r-l)*h>(long)best.Width*best.Height)best=Rectangle.FromLTRB(l,top.Line,r,bottom.Line);
+        }
+        if(best.IsEmpty)return null;
+        return Rectangle.FromLTRB(best.Left+(best.Left&1),best.Top+(best.Top&1),best.Right&~1,best.Bottom&~1);
+    }
+    // The vertical step near x that follows most of the height.
+    int Side(int near,int top,int bottom)
+    {
+        if(near<=12)near=0;
+        if(near>=width-12)return width;
+        int found=-1;double strongest=.72;
+        for(int x=Math.Max(2,near-28);x<=Math.Min(width-2,near+28);x++){
+            double s=Step(0,x-2,x+1,top+16,bottom-16);
+            if(s>strongest){strongest=s;found=x;}
+        }
+        return found<0 && near==0?0:found;
     }
 
     // Brightness of one line parallel to a side. Side: 0 left, 1 top, 2 right, 3 bottom.

@@ -66,7 +66,7 @@
     (desktop?check('players','Enhance players and browsers without the extension')+check('startup','Open on Windows startup'):check('hdrPriority','RTX Video HDR compatibility'))+
     check('nativeHdr','Upscale native HDR in fullscreen')+check('originalSdr','Original video on HDR displays')+
     '<p id="hdrNote" class="note"></p></article></div></section>'+
-    '<div class="links"><span id="connection"></span>'+(desktop?'<button id="folder">Open extension folder ↗</button>':'')+'</div>'+
+    '<div class="links"><span id="connection"></span>'+(desktop?'<button id="update" hidden>Restart to update</button><button id="folder">Open extension folder ↗</button>':'')+'</div>'+
     (desktop?'<details><summary>Playback details & shortcuts</summary><p class="note" id="gpu"></p><p class="note" id="shortcuts"></p></details>':'')+
     '</main><main id="studio" hidden></main>';
   const show=(id,on)=>$(id).hidden=!on;
@@ -82,6 +82,7 @@
   $('upscalingTab').onclick=()=>tab(false);
   $('generationTab').onclick=()=>tab(true);
   $('scale').onclick=()=>post('scale');
+  if(desktop)$('update').onclick=()=>post('update');
   for(const key of ['toggleFG','toggleUpscale','togglePair','folder'])if($(key))$(key).onclick=()=>post(key);
   $('resume').onclick=async()=>{
     try{
@@ -184,6 +185,7 @@
     }else if(scale?.notice && !scale.on && !data.error)$('info').textContent=scale.notice;
     $('connection').textContent=(data.online?'Plugged in':'On battery')+'   ·   '+(desktop?(data.connections?'Browser connected':'Desktop ready'):'Shift + Alt + S toggles both effects');
     if(desktop){
+      show('update',!!data.updateReady);
       $('gpu').textContent=[m?.model,m?.adapter,m?.ms?m.ms+' ms':'',m?.viewport?'Player '+m.viewport:'',data.gpu].filter(Boolean).join(' · ');
       $('shortcuts').textContent=data.captureHint;
     }

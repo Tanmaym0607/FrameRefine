@@ -296,13 +296,14 @@ sealed class Coordinator
 
     // The last connection state, for troubleshooting. No page or video names.
     long statusAt;
-    void Status()
+    public string CaptureStatus {get;set;}="";
+    public void Status()
     {
         if(Environment.TickCount64-statusAt<1000)return;
         statusAt=Environment.TickCount64;
         try {
             File.WriteAllText(Path.Combine(Bridge.Folder,"browser-status.json"),JsonSerializer.Serialize(new{
-                time=DateTime.Now.ToString("HH:mm:ss"),app=typeof(Coordinator).Assembly.GetName().Version?.ToString(3),
+                time=DateTime.Now.ToString("HH:mm:ss"),capture=CaptureStatus,app=typeof(Coordinator).Assembly.GetName().Version?.ToString(3),
                 Enabled,Settings.Suspended,Online,browsers=clients.Values.Select(r=>new{
                     r.Score,r.Reported,r.Scaled,window=r.Window!=IntPtr.Zero,age=Environment.TickCount64-r.At,
                     r.Stats?.State,r.Stats?.Reason,r.Stats?.Client,r.Stats?.Source,r.Stats?.Output,r.Stats?.Mode,r.Stats?.Path,r.Stats?.Fps,r.Stats?.Rendered})

@@ -58,6 +58,7 @@ sealed class Players : IDisposable
     PlayerTarget? FindBrowser(PlayerTarget? page)
     {
         if(page==null || !owner.Enabled){DropBrowser();return null;}
+        owner.Status();
         if(browser!=null && !browser.Matches(page)){
             if(browser.Failure!=null){Trace("Browser video "+browser.Failure);browserRetry=Environment.TickCount64+5000;}
             DropBrowser();
@@ -65,11 +66,17 @@ sealed class Players : IDisposable
         if(browser==null){
             if(Environment.TickCount64<browserRetry)return null;
             try{browser=new BrowserVideo(page);}
-            catch(Exception e){Trace("Browser video "+e.Message);browserRetry=Environment.TickCount64+5000;return null;}
+            catch(Exception e){Trace("Browser video "+e.Message);browserRetry=Environment.TickCount64+5000;lastFailure=e.Message;return null;}
         }
-        browser.Playing=BrowserPlaying(page.Name)==true;
+        bool? playing=BrowserPlaying(page.Name);
+        // A paused video keeps its enhanced still, as with the extension.
+        browser.Playing=playing!=null;
+        // Playback state and rectangle only, for browser-status.json.
+        owner.CaptureStatus=$"{page.Name} session={playing?.ToString()??"none"} hdr={page.Hdr} page={page.Video.Width}x{page.Video.Height} checks={browser.Checks} "+
+            $"video={browser.Current?.Video.ToString()??"none"} state={owner.Local?.State??"none"} {owner.Local?.Source} > {owner.Local?.Output} {owner.Local?.Fps:0} fps {owner.Local?.Ms:0.0} ms {owner.Local?.Reason} {lastFailure}";
         return browser.Current is {} video?video with{Name=PlayerTarget.BrowserTitle(video.Name)}:null;
     }
+    string lastFailure="";
     void DropBrowser(){browser?.Dispose();browser=null;}
     internal static void Trace(string text)
     {
@@ -113,6 +120,7 @@ sealed class Players : IDisposable
                 overlay.Show();
             }
             if(overlay?.Failure is string reason){
+                lastFailure=reason.Length>300?reason[..300]:reason;
                 Trace(reason);
                 Stop();
                 owner.PlayerStatus(new("Unsupported","Player enhancement unavailable"));
@@ -148,6 +156,7 @@ sealed class PlayerOverlay:Form
     int frames;
     bool closed,covered;
     readonly bool inBrowser;
+    Options? stillSettings;
     const string Url="https://renderer.framerefine.local/player.html";
 
     public PlayerOverlay(PlayerTarget target,Coordinator coordinator)
@@ -266,7 +275,14 @@ sealed class PlayerOverlay:Form
         }
         if(Opacity>.5 && Target.Foreground && !owner.LsfgActive && CoveredByPlayer())
             SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x0013);
-        if(lastFrame!=0 && Environment.TickCount64-lastFrame>1100){
+        // A still page sends no frames. Push changed settings and keep the picture:
+        // BrowserVideo removes this window when the video moves or disappears.
+        if(inBrowser && lastFrame!=0 && stillSettings!=owner.Settings){
+            stillSettings=owner.Settings;
+            try{view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {still=true,settings=owner.Settings with{FgEngine="builtin"}},Bridge.Json));}
+            catch(Exception ex){Failure=ex.Message;}
+        }
+        if(!inBrowser && lastFrame!=0 && Environment.TickCount64-lastFrame>1100){
             Opacity=0;
             frames=0;
             lastFrame=0;
