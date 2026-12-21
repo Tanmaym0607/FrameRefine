@@ -27,8 +27,8 @@ record Options(string Mode="balanced", string Preset="detail", string Power="ac"
 record Metrics(string State, string Reason="", string Source="", string Output="", double Fps=0, double Rendered=0,
     double Ms=0, string Mode="", string Model="", bool Hdr=false, int Refresh=0, string Adapter="", bool Interpolating=false,
     string Viewport="",string Path="",int Generated=0,string Client="",bool Fullscreen=false,bool Focused=false,bool Playing=false);
-record Message(string Type, Options? Settings, double Score, Metrics? Stats, PlayerBounds? Bounds, string? Field=null, JsonElement Value=default);
-record State(Options Settings,bool Online,bool Enabled,bool Selected,Metrics? Stats,Residual? Residual,DisplayInfo? Display,bool LsfgActive,string LsfgStatus,ScaleInfo? Scale=null);
+record Message(string Type, Options? Settings, double Score, Metrics? Stats, PlayerBounds? Bounds, string? Field=null, JsonElement Value=default, bool? Scaled=null);
+record State(Options Settings,bool Online,bool Enabled,bool Selected,Metrics? Stats,Residual? Residual,DisplayInfo? Display,bool LsfgActive,string LsfgStatus,ScaleInfo? Scale=null,int ScaleRequest=0,bool ScaleOn=false);
 record ScaleInfo(bool On,int Count,string Notice);
 record Residual(string Sha256,string Data)
 {
@@ -134,7 +134,7 @@ sealed class Coordinator
     public event Action? Show;
     public int Connections => clients.Count;
     public string? Error {get;private set;}
-    private sealed record Report(double Score,Metrics? Stats,long At,IntPtr Window,bool Shortcut);
+    private sealed record Report(double Score,Metrics? Stats,long At,IntPtr Window,bool Shortcut,double Reported,bool? Scaled);
     public bool BrowserShortcut => clients.Values.Any(r=>r.Shortcut && r.Score>0 &&
         Environment.TickCount64-r.At<900 && r.Window!=IntPtr.Zero && r.Window==PlayerBounds.FocusedBrowser());
     public IntPtr VideoWindow => Local!=null?localWindow:clients.GetValueOrDefault(Winner)?.Window??IntPtr.Zero;
@@ -294,12 +294,30 @@ sealed class Coordinator
         }
     }
 
+    // The last connection state, for troubleshooting. No page or video names.
+    long statusAt;
+    void Status()
+    {
+        if(Environment.TickCount64-statusAt<1000)return;
+        statusAt=Environment.TickCount64;
+        try {
+            File.WriteAllText(Path.Combine(Bridge.Folder,"browser-status.json"),JsonSerializer.Serialize(new{
+                time=DateTime.Now.ToString("HH:mm:ss"),app=typeof(Coordinator).Assembly.GetName().Version?.ToString(3),
+                Enabled,Settings.Suspended,Online,browsers=clients.Values.Select(r=>new{
+                    r.Score,r.Reported,r.Scaled,window=r.Window!=IntPtr.Zero,age=Environment.TickCount64-r.At,
+                    r.Stats?.State,r.Stats?.Reason,r.Stats?.Client,r.Stats?.Source,r.Stats?.Output,r.Stats?.Mode,r.Stats?.Path,r.Stats?.Fps,r.Stats?.Rendered})
+            },Bridge.Json));
+        }catch(Exception e) when(e is IOException or UnauthorizedAccessException){}
+    }
+
     async Task Serve(NamedPipeServerStream server,CancellationToken token)
     {
         using var pipe=server;
         var id=Guid.NewGuid();
         var probe=new DisplayProbe();
         DisplayInfo? display=null;
+        long woke=0;
+        int wake=0;
         try {
             while(!token.IsCancellationRequested) {
                 var payload=await Bridge.ReadAsync(pipe,token).ConfigureAwait(false);
@@ -324,10 +342,16 @@ sealed class Coordinator
                                 window=PlayerBounds.FocusedBrowser();
                             display=probe.Read(window);
                         }
-                        clients[id]=new(score,message.Stats,Environment.TickCount64,window,shortcut);
+                        clients[id]=new(score,message.Stats,Environment.TickCount64,window,shortcut,message.Score,message.Scaled);
+                        // Extension 1.9.0 waits for a request per tab. A browser can
+                        // keep it in memory after an update, so ask on its behalf.
+                        if(message.Scaled==false && message.Score>0 && Enabled && Environment.TickCount64-woke>1500){
+                            woke=Environment.TickCount64;wake++;
+                        }
+                        Status();
                         Changed?.Invoke();
                     }
-                    return new State(Settings,Online,Enabled,(NativeCapture || Local?.State!="Active") && Winner==id,Current,Model,display,LsfgActive && (message.Type!="report" || Winner==id && Local==null),LsfgStatus,Scale);
+                    return new State(Settings,Online,Enabled,(NativeCapture || Local?.State!="Active") && Winner==id,Current,Model,display,LsfgActive && (message.Type!="report" || Winner==id && Local==null),LsfgStatus,Scale,wake,wake>0);
                 });
                 await Bridge.WriteAsync(pipe,JsonSerializer.SerializeToUtf8Bytes(state,Bridge.Json),token).ConfigureAwait(false);
             }
