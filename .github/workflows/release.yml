@@ -4,7 +4,7 @@ name: Release installer
 # GitHub release. A version that already has a release is left alone.
 on:
   push:
-    branches: [main, scale-button]
+    branches: [main, scale-button, no-extension]
   workflow_dispatch:
 
 permissions:
@@ -62,7 +62,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference=$true
           $tag='${{ steps.version.outputs.tag }}'
           $hash=(Get-FileHash dist/FrameRefine-Setup.exe).Hash.ToLower()
-          $notes="Windows x64 installer with the desktop app and browser extension.`n`n1. Quit FrameRefine from its tray menu.`n2. Run **FrameRefine-Setup.exe**.`n3. Reload FrameRefine on your browser's extensions page and refresh video tabs.`n`nThe installer is unsigned.`n`nSHA-256: ``$hash``"
+          $notes="Windows x64 installer with the desktop app and browser extension.`n`n1. Quit FrameRefine from its tray menu.`n2. Run **FrameRefine-Setup.exe**.`n3. Play a video. Browser videos work without the extension. Add the extension for the best picture.`n`nThe installer is unsigned.`n`nSHA-256: ``$hash``"
           $options=@('--target','${{ github.sha }}','--title',"FrameRefine $($tag.Substring(1)) for Windows",'--notes',$notes)
           # Versions outside main are previews, so the stable download stays Latest.
           if('${{ github.ref_name }}' -ne 'main'){$options+='--prerelease'}

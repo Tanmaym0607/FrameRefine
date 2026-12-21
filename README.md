@@ -4,6 +4,12 @@
 
 For unattended installation with a quiet tray launch at sign-in, run `FrameRefine-Setup.exe --install --startup`. This installs the files and shortcuts for the current Windows user. Start the installed app with `--tray` for the current session. Browser extension loading remains a separate step. Other desktop Chromium distributions need Manifest V3, native messaging, hardware WebGPU and a compatible video surface. For a browser with a separate documented Windows native host registry root, run the installed `Register-ChromiumBrowser.ps1 -BrowserRoot 'Vendor\Product'` with that browser's actual root under HKCU\Software.
 
+## Browser video without the extension
+
+FrameRefine finds playing videos in the foreground Chrome, Edge, Brave, Opera, Vivaldi or Firefox window by itself, in normal and fullscreen windows. It watches which part of the window keeps changing, snaps to the edges of the picture and draws the enhanced picture over it. Frames stay in memory. Turn off **Enhance players and browsers without the extension** to stop this.
+
+The extension still gives the best picture. It receives the original frames, while screen capture only sees the video after the browser enlarged it. When the extension reports a video, capture steps aside. Protected video appears black to screen capture and stays untouched. Detection needs movement, so a still scene can take a moment to start.
+
 ## Playback controls
 
 Press **Scale** in the desktop window or the extension popup, then switch to your video or game. After five seconds FrameRefine scales the window in front. Press **Unscale** to stop, or the button again during the countdown to cancel. **Ctrl+Alt+F8** does the same at once. Unscale and **Shift+Alt+S** share one pause state. Browser videos and supported players are still picked up automatically while FrameRefine is not paused. Other windows are captured whole until they lose focus.
