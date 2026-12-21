@@ -42,12 +42,13 @@
   const check=(id,name)=>'<label class="check">'+name+'<input type="checkbox" id="'+id+'"></label>';
   const slider=(id,name,min,max,step)=>row(id,name,'<input id="'+id+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'"><output id="'+id+'Pct"></output>');
   const head=(title,key,shortcut)=>'<header><h2>'+title+'</h2>'+(key?'<button id="'+key+'" title="Toggle '+title+'"><span></span> · '+shortcut+'</button>':'')+'</header>';
+  const scaleButton='<button id="scale" hidden>Scale</button>';
   if(!desktop)document.body.classList.add('popup');
   document.body.innerHTML=
     '<nav><button id="upscalingTab" aria-selected="true">'+(desktop?'Playback':'Upscaling')+'</button>'+
     '<button id="generationTab" aria-selected="false">'+(desktop?'Image processing':'Frame generation')+'</button>'+
-    '<span class="end"><kbd>Shift + Alt + S</kbd><button id="togglePair">Pause</button></span></nav>'+
-    '<main id="video" data-tab="quality"><div class="status"><b id="status">Connecting…</b><span id="info"></span><button id="resume" hidden>Start FrameRefine</button></div>'+
+    '<span class="end"><kbd>Shift + Alt + S</kbd><button id="togglePair">Pause</button>'+(desktop?scaleButton:'')+'</span></nav>'+
+    '<main id="video" data-tab="quality"><div class="status"><b id="status">Connecting…</b><span id="info"></span><button id="resume" hidden>Start FrameRefine</button>'+(desktop?'':scaleButton)+'</div>'+
     '<section class="grid" id="settings"><div class="stack generation"><article>'+
     head('Frame generation','toggleFG','Ctrl+Shift+F')+select('fgEngine','Type')+select('cadence','Mode')+
     select('multiplier','Multiplier')+row('dynamicFps','Target FPS','<input type="number" placeholder="Auto" id="dynamicFps" min="1" max="1000" step="1"><button id="autoCap">Auto</button>')+
@@ -69,13 +70,14 @@
     $('upscalingTab').setAttribute('aria-selected',!second);
     $('generationTab').setAttribute('aria-selected',second);
     if(desktop){
-      show('video',!second);show('studio',second);show('togglePair',!second);
+      show('video',!second);show('studio',second);show('togglePair',!second);show('scale',!second&&!!state?.scale);
       document.querySelector('kbd').hidden=second;
       if(second)window.openImageStudio(state);
     }else $('video').dataset.tab=second?'generation':'quality';
   }
   $('upscalingTab').onclick=()=>tab(false);
   $('generationTab').onclick=()=>tab(true);
+  $('scale').onclick=()=>post('scale');
   for(const key of ['toggleFG','toggleUpscale','togglePair','folder'])if($(key))$(key).onclick=()=>post(key);
   $('resume').onclick=async()=>{
     try{
@@ -123,6 +125,14 @@
     state=data;
     const s=data?.settings,m=data?.stats;
     show('settings',!!s);show('resume',!s&&!desktop);
+    // The desktop app owns the countdown, so it keeps running if this closes.
+    const scale=s&&data.scale;
+    show('scale',!!scale && (!desktop || $('studio').hidden));
+    if(scale){
+      $('scale').textContent=scale.count?'Cancel · '+scale.count:scale.on?'Unscale':'Scale';
+      $('scale').classList.toggle('on',scale.on && !scale.count);
+      $('scale').title=scale.count?'Cancel':scale.on?'Stop scaling':'Scale the window in front after 5 seconds';
+    }
     if(!s){$('status').textContent='Disconnected';$('info').textContent='Start the desktop app.';return;}
     const fg=s.frames!==1,external=s.fgEngine==='lsfg',on=!!s.upscale||fg;
     const fields={...s,mode:s.upscale?(s.mode==='experimental'?'aggressive':s.mode):'off',cadence:s.frames===0?'adaptive':'fixed',
@@ -158,6 +168,10 @@
     $('info').textContent=data.error|| (s.suspended?'Press Shift + Alt + S in the player to resume.':s.power==='off'?'Power policy disabled':s.power==='ac'&&!data.online?'Waiting for AC power':!on?'Both effects off':
       m?.state==='Active'?[m.source+' → '+m.output,data.lsfgActive?'LSFG external':m.fps+' → '+m.rendered+' FPS',m.path||m.mode].join('   ·   '):
       m?.reason||'Waiting for visible video');
+    if(scale?.count){
+      $('status').textContent='Scaling in '+scale.count;
+      $('info').textContent='Switch to your video or game now.';
+    }else if(scale?.notice && !scale.on && !data.error)$('info').textContent=scale.notice;
     $('connection').textContent=(data.online?'Plugged in':'On battery')+'   ·   '+(desktop?(data.connections?'Browser connected':'Desktop ready'):'Shift + Alt + S toggles both effects');
     if(desktop){
       $('gpu').textContent=[m?.model,m?.adapter,m?.ms?m.ms+' ms':'',m?.viewport?'Player '+m.viewport:'',data.gpu].filter(Boolean).join(' · ');

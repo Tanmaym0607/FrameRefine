@@ -14,7 +14,9 @@ sealed class VideoSelection : NativeWindow, IDisposable
     readonly Coordinator owner;
     PlayerTarget? target;
     RegionPicker? picker;
-    readonly bool box,window;
+    readonly bool box,window,scale;
+    const int Delay=5;
+    readonly System.Windows.Threading.DispatcherTimer countdown=new(){Interval=TimeSpan.FromSeconds(1)};
     public VideoSelection(Coordinator coordinator)
     {
         owner=coordinator;
@@ -25,11 +27,60 @@ sealed class VideoSelection : NativeWindow, IDisposable
             "Ctrl + Alt + F9   Select video area      ·      Ctrl + Alt + F10   Entire window      ·      Repeat to stop":
             (box?"Ctrl + Alt + F9   Select video area   ·   Repeat to stop":
             window?"Ctrl + Alt + F10   Entire window   ·   Repeat to stop":"Video shortcuts are in use by another app.");
+        scale=RegisterHotKey(Handle,6,0x4003,(uint)Keys.F8);
+        if(scale)owner.CaptureHint="Ctrl + Alt + F8   Scale or unscale      ·      "+owner.CaptureHint;
+        owner.ScalePressed+=PressScale;
+        countdown.Tick+=(_,_)=>Tick();
+    }
+    // The button leaves five seconds to switch to a video or game, then scales
+    // the window in front. Press again to cancel, or later to stop scaling.
+    void PressScale()
+    {
+        if(owner.ScaleCount>0){countdown.Stop();owner.ScaleStatus(0);return;}
+        if(StopScale())return;
+        owner.ScaleStatus(Delay);
+        countdown.Start();
+    }
+    bool StopScale()
+    {
+        if(!owner.Scaling)return false;
+        target=null;
+        owner.Selected=false;
+        owner.Suspend();
+        owner.ScaleStatus(0);
+        return true;
+    }
+    void Tick()
+    {
+        if(owner.ScaleCount>1){owner.ScaleStatus(owner.ScaleCount-1);return;}
+        countdown.Stop();
+        ScaleForeground();
+    }
+    void ScaleForeground()
+    {
+        string notice;
+        try{notice=StartScale();}
+        catch(Exception e){Players.Trace(e.Message);notice="That window could not be scaled.";}
+        owner.ScaleStatus(0,notice);
+    }
+    string StartScale()
+    {
+        if(!owner.Resume())return owner.Settings.Power=="off"?"Enhancement is disabled in Power.":"Waiting for AC power. Change Power to scale on battery.";
+        var active=PlayerTarget.WindowTarget();
+        // The extension and the known players find their own picture. Any other
+        // window, such as a game, is captured whole.
+        if(active==null)return owner.BrowserVideo?"":"Switch to a video or game before the countdown ends.";
+        if(PlayerTarget.BrowserWindow(active.Handle) && owner.BrowserVideo)return "";
+        if(!owner.Settings.Players)return "Turn on Enhance local players to scale this window.";
+        if(PlayerTarget.Find(_=>false,true)!=null)return "";
+        target=active;
+        owner.Selected=true;
+        return "";
     }
     public PlayerTarget? Current
     {
         get{
-            if(target!=null && (!target.Foreground || !owner.PowerAllowed || !owner.Settings.Players))target=null;
+            if(target!=null && (!target.Foreground || !owner.PowerAllowed || !owner.Settings.Players)){target=null;owner.Selected=false;}
             return target;
         }
     }
@@ -74,17 +125,23 @@ sealed class VideoSelection : NativeWindow, IDisposable
                 if(InPlayer(focused))owner.Toggle((int)m.WParam==4);
                 return;
             }
+            if((int)m.WParam==6){
+                picker?.Close();
+                countdown.Stop();
+                if(!StopScale())ScaleForeground();
+                return;
+            }
             if(picker!=null){picker.Close();return;}
-            if(Current!=null){target=null;return;}
+            if(Current!=null){target=null;owner.Selected=false;return;}
             if(!owner.Enabled || !owner.Settings.Players)return;
             var active=PlayerTarget.WindowTarget();
             if(active==null)return;
-            if((int)m.WParam==2){target=active;return;}
+            if((int)m.WParam==2){target=active;owner.Selected=true;return;}
             var select=new RegionPicker(active.Video);
             picker=select;
             select.FormClosed+=(_,_)=>{
                 picker=null;
-                if(select.Result is Rectangle crop)target=active with {Video=crop};
+                if(select.Result is Rectangle crop){target=active with {Video=crop};owner.Selected=true;}
             };
             select.Show();
             select.Activate();
@@ -93,6 +150,9 @@ sealed class VideoSelection : NativeWindow, IDisposable
     public void Dispose()
     {
         UpdateFocus(null);
+        countdown.Stop();
+        owner.ScalePressed-=PressScale;
+        if(scale)UnregisterHotKey(Handle,6);
         if(pairRegistered)UnregisterHotKey(Handle,5);
         picker?.Close();
         if(box)UnregisterHotKey(Handle,1);

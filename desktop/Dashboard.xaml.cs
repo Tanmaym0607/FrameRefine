@@ -103,6 +103,7 @@ public partial class Dashboard: Window
                 case "change":owner.Change(m.Field,m.Value);break;
                 case "startup":ToggleStartup(m.Value.GetBoolean());Refresh();break;
                 case "folder":Open("extension");break;
+                case "scale":owner.PressScale();break;
                 case "togglePair":owner.TogglePair();break;
                 case "toggleFG":owner.Toggle(true);break;
                 case "toggleUpscale":owner.Toggle(false);break;
@@ -120,7 +121,7 @@ public partial class Dashboard: Window
         if(!ready || !IsVisible || view?.CoreWebView2==null)return;
         string data=JsonSerializer.Serialize(new{owner.Settings,owner.Online,owner.Enabled,owner.PowerAllowed,
             stats=owner.Current,owner.LsfgActive,owner.LsfgStatus,owner.CaptureHint,owner.Error,
-            startup=File.Exists(StartupPath),owner.Connections,gpu,residual=owner.Model},Bridge.Json);
+            startup=File.Exists(StartupPath),owner.Connections,owner.Scale,gpu,residual=owner.Model},Bridge.Json);
         if(last==data)return;
         view.CoreWebView2.PostWebMessageAsJson(data);
         last=data;

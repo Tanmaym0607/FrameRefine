@@ -15,6 +15,11 @@ nav button[aria-selected=true]{color:white;border-color:var(--accent)}
 nav .end{margin-left:auto;display:flex;align-items:center;gap:9px}
 kbd{font:12px "Segoe UI",sans-serif;color:#d1ced7;background:#ffffff0c;border:1px solid #ffffff16;border-radius:5px;padding:3px 6px}
 #togglePair{font-size:13px;padding:6px 11px}
+#scale{font-size:13px;min-width:96px;padding:7px 18px;border-radius:7px;border:1px solid transparent;background:#b6adff;color:#19162b}
+#scale:hover{background:#d0caff}
+#scale.on{background:#b6adff24;color:#d8d3ff;border-color:#b6adff}
+#scale.on:hover{background:#b6adff40}
+.popup #scale{display:block;width:100%;margin-top:10px}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
 .stack{flex-direction:column;align-items:stretch;gap:13px}
 article,.status{border-radius:13px;background:#ffffff0c;border:1px solid var(--line);padding:16px 18px}

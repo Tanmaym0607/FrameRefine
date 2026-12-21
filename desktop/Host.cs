@@ -28,7 +28,8 @@ record Metrics(string State, string Reason="", string Source="", string Output="
     double Ms=0, string Mode="", string Model="", bool Hdr=false, int Refresh=0, string Adapter="", bool Interpolating=false,
     string Viewport="",string Path="",int Generated=0,string Client="",bool Fullscreen=false,bool Focused=false,bool Playing=false);
 record Message(string Type, Options? Settings, double Score, Metrics? Stats, PlayerBounds? Bounds, string? Field=null, JsonElement Value=default);
-record State(Options Settings,bool Online,bool Enabled,bool Selected,Metrics? Stats,Residual? Residual,DisplayInfo? Display,bool LsfgActive,string LsfgStatus);
+record State(Options Settings,bool Online,bool Enabled,bool Selected,Metrics? Stats,Residual? Residual,DisplayInfo? Display,bool LsfgActive,string LsfgStatus,ScaleInfo? Scale=null);
+record ScaleInfo(bool On,int Count,string Notice);
 record Residual(string Sha256,string Data)
 {
     public static Residual? Load()
@@ -150,6 +151,28 @@ sealed class Coordinator
     Guid Winner => clients.Where(x=>x.Value.Score>0 && Environment.TickCount64-x.Value.At<3000)
         .OrderByDescending(x=>x.Value.Score).FirstOrDefault().Key;
     public Metrics? Local {get;private set;}
+    // Scale resumes the same state that Shift + Alt + S pauses. Selected marks
+    // a window picked with Scale or the capture shortcuts.
+    public bool Selected {get;set;}
+    public bool BrowserVideo => Winner!=Guid.Empty;
+    public int ScaleCount {get;private set;}
+    string scaleNotice="";
+    public bool Scaling => Enabled && (Selected || Current!=null);
+    public ScaleInfo Scale => new(Scaling,ScaleCount,scaleNotice);
+    public event Action? ScalePressed;
+    public void PressScale()=>ScalePressed?.Invoke();
+    public void ScaleStatus(int count,string notice="")
+    {
+        ScaleCount=count;scaleNotice=notice;
+        Changed?.Invoke();
+    }
+    public bool Resume()
+    {
+        if(!Settings.Upscale && Settings.Frames==1)Save(Settings with{Upscale=true});
+        else if(Settings.Suspended)Save(Settings with{Suspended=false});
+        return Enabled;
+    }
+    public void Suspend(){if(!Settings.Suspended)Save(Settings with{Suspended=true});}
     public bool NativeCapture {get;set;}
     public PlayerTarget? NativeBrowser(){
         if(!Enabled || !Settings.Upscale || !Settings.NativeHdr || Settings.OriginalSdr ||
@@ -285,6 +308,7 @@ sealed class Coordinator
                     if(message.Type=="open")Show?.Invoke();
                     if(message.Type=="settings" && message.Settings!=null)Save(message.Settings);
                     if(message.Type=="togglePair")TogglePair();
+                    if(message.Type=="scale")PressScale();
                     if(message.Type=="toggleUpscale" || message.Type=="toggleFG")Toggle(message.Type=="toggleFG");
                     if(message.Type=="change"){
                         try {Change(message.Field,message.Value);}
@@ -303,7 +327,7 @@ sealed class Coordinator
                         clients[id]=new(score,message.Stats,Environment.TickCount64,window,shortcut);
                         Changed?.Invoke();
                     }
-                    return new State(Settings,Online,Enabled,(NativeCapture || Local?.State!="Active") && Winner==id,Current,Model,display,LsfgActive && (message.Type!="report" || Winner==id && Local==null),LsfgStatus);
+                    return new State(Settings,Online,Enabled,(NativeCapture || Local?.State!="Active") && Winner==id,Current,Model,display,LsfgActive && (message.Type!="report" || Winner==id && Local==null),LsfgStatus,Scale);
                 });
                 await Bridge.WriteAsync(pipe,JsonSerializer.SerializeToUtf8Bytes(state,Bridge.Json),token).ConfigureAwait(false);
             }
