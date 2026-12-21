@@ -1,0 +1,3 @@
+*.glsl -text
+*.ico binary
+*.png binary

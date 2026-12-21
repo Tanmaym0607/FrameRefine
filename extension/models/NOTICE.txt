@@ -1,0 +1,11 @@
+FSRCNNX © 2017-2021 igv. Licensed under LGPL-3.0-or-later.
+https://github.com/igv/FSRCNN-TensorFlow/releases/tag/1.1
+Original shader sources and weights are included here. See COPYING.LESSER.txt and COPYING.txt.
+FrameRefine adapted the shader passes to WGSL, using clamped reads, packed
+subpixels and half-float intermediate textures. The build-time converter is
+included in models/ in the distribution. To replace the network, copy the
+extension into a working folder named extension, replace the corresponding
+GLSL and update its SHA256 digest in models.mjs. From the parent folder run
+node extension/models/models.mjs. Load the modified extension folder via
+Load unpacked in a developer-mode Chromium browser. Preserve the manifest
+public key for communication with the desktop host.

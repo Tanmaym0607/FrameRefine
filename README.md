@@ -1,0 +1,37 @@
+# FrameRefine AI Upscaler
+
+[Build the project](#build), then run `dist/FrameRefine-Setup.exe` on 64-bit Windows. The installer creates a per-user Start menu shortcut and registers the native messaging host for Brave, Chrome, Edge and Chromium. Follow [the setup guide](Setup.html) to load the same unpacked extension into each compatible browser profile. The settings window closes to the tray.
+
+For unattended installation with a quiet tray launch at sign-in, run `FrameRefine-Setup.exe --install --startup`. This installs the files and shortcuts for the current Windows user. Start the installed app with `--tray` for the current session. Browser extension loading remains a separate step. Other desktop Chromium distributions need Manifest V3, native messaging, hardware WebGPU and a compatible video surface. For a browser with a separate documented Windows native host registry root, run the installed `Register-ChromiumBrowser.ps1 -BrowserRoot 'Vendor\Product'` with that browser's actual root under HKCU\Software.
+
+## Playback controls
+
+Press **Shift+Alt+S** to suspend or restore the selected pair of effects. Use **Ctrl+Shift+X** for upscaling and **Ctrl+Shift+F** for frame generation while the player is focused. Click the video first on pages with multiple controls. Both the popup and the dashboard also offer independent switches. Adaptive frame generation retains its FPS cap. Switching both effects off releases rendering resources. Existing AC and power restrictions still apply.
+
+**LSFG 4.0** uses the local Lossless Scaling 3.3.0 installation in the default Steam library. Exit its tray app before using this mode. Select LSFG 4.0 in Frame Generation and enable generation. Only focused fullscreen local players start the native worker. Browsers use FrameRefine interpolation directly with the same multiplier or adaptive FPS target. Switching away or quitting ends its session. Choose DXGI to capture the display (including visible overlays) or WGC for the window. The engine runs with its own scaling disabled. Show preset and FPS enables the native LSFG counter. Built-in generation displays source / output FPS at the upper left once extra frames are measured. If the engine refuses to start, select FrameRefine. No Lossless Scaling binaries ship in the installer.
+
+The adapter is pinned to the tested DLL digest. See [the local interface notes](desktop/LSFG.md) for the tested settings and limitations. Aggressive now includes the former Experimental texture synthesis with reduced strength. It can invent fine patterns. Use Max Quality for more conservative processing.
+
+Turn on Split preview and drag the divider on browser video or use the Divider slider for captured players. The desktop Image processing tab runs tiled 2×–4× processing, loads trial model files independently of playback and saves PNGs.
+
+The browser renderer preserves the source resolution even when the player is smaller. **Source → Render** reports texture dimensions, while **Player** reports the on-screen video area. A larger render still has to fit within the player. For fast HD sources, Aggressive keeps the 16-channel network and the temporal and detail passes, and omits the mirrored second inference at frame intervals below 22 ms.
+
+Native PQ and HLG video stay in the original player inline. On an HDR display the focused fullscreen player can use scRGB window capture after browser color conversion. The capture includes controls. Disable **Upscale native HDR in fullscreen** to keep the direct picture. Use the separate SDR path for RTX Video HDR.
+
+For SDR conversion, enable HDR in Windows Display settings, RTX Video HDR in NVIDIA App → System → Video, and RTX Video HDR compatibility in the extension. **SDR video output** means FrameRefine sends the processed frames through a video element. Rounded clipping on the video wrapper can prevent the Windows video processor from receiving frames. The extension temporarily squares those corners during compatible playback. Check NVIDIA App for actual driver activation.
+
+FG gain is estimated from browser presentation counts and the number of interpolated frames, excluding submissions that did not raise the presentation rate. Direct canvas output only exposes submissions. Refresh video tabs after an extension reload.
+
+The bundled FSRCNNX weights are the default. The app builds without private datasets or training checkpoints.
+
+## Build
+
+Use Windows, PowerShell 7.5+, .NET 10 SDK and Node.js 24. In the repository root run `./tools/build.ps1`. The build verifies the upstream shader files, generates WGSL convolution data and icons, publishes a self-contained Windows app, then embeds the application and extension in the installer. Distribution files appear in `dist`. See [model attribution](extension/models/NOTICE.txt) for source and licensing details.
+
+The desktop component detects foreground VLC and MPC-HC player windows. It uses Windows Graphics Capture, Direct3D 11 and a local WebView2 rendering surface. Both renderers use the same WebGPU reconstruction and interpolation code. Install the Microsoft Edge WebView2 Runtime for desktop-player processing. The desktop capture format follows the monitor's HDR state.
+
+## Playback checks
+
+Run `node tests/dynamic-fps.cjs` and `node tests/render-size.cjs` from the project root to check frame pacing and render sizes.
+
+In a supported browser, focus a moving video below the display refresh rate and enable **Show preset and FPS**. Toggle frame generation with **Ctrl+Shift+F**. The upper left counter shows source / output FPS after the first measurement interval. Pause, resume and enter fullscreen. Check that the counter hides on pause and that playback resumes with a moving picture. Toggle scaling with **Ctrl+Shift+X** to check interpolation alone.

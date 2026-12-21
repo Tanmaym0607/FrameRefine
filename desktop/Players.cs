@@ -1,0 +1,239 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Threading;
+using System.Windows.Forms;
+using System.Text.Json;
+using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Web.WebView2.Core;
+using Windows.Media.Control;
+
+namespace FrameRefine;
+
+sealed class Players : IDisposable
+{
+    readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(250)};
+    readonly Coordinator owner;
+    readonly VideoSelection selection;
+    GlobalSystemMediaTransportControlsSessionManager? sessions;
+    async void ConnectMedia()
+    {
+        try { sessions=await GlobalSystemMediaTransportControlsSessionManager.RequestAsync(); }
+        catch(Exception e) { Trace("Media session discovery unavailable "+e.Message); }
+    }
+    bool Playing(string name)
+    {
+        if(sessions==null)return false;
+        foreach(var session in sessions.GetSessions()){
+            var id=session.SourceAppUserModelId;
+            if(!id.Contains(name,StringComparison.OrdinalIgnoreCase) &&
+               !(name=="msedge" && id.Contains("MicrosoftEdge",StringComparison.OrdinalIgnoreCase)))continue;
+            var playback=session.GetPlaybackInfo();
+            if(playback?.PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing &&
+                playback.PlaybackType!=Windows.Media.MediaPlaybackType.Music)return true;
+        }
+        return false;
+    }
+    PlayerOverlay? overlay;
+    long retry;
+    internal static void Trace(string text)
+    {
+        if(Environment.GetEnvironmentVariable("FR_PLAYER_TRACE")=="1")
+            File.AppendAllText(Path.Combine(Bridge.Folder,"player.log"),DateTime.Now.ToString("HH:mm:ss.fff")+" "+text+"\n");
+    }
+    public Players(Coordinator coordinator)
+    {
+        owner=coordinator;
+        selection=new VideoSelection(owner);
+        ConnectMedia();
+        timer.Tick+=Check;
+        timer.Start();
+    }
+    void Check(object? sender,EventArgs e)
+    {
+        try {
+            var native=owner.NativeBrowser();
+            var next=native ?? (owner.Settings.Players ?
+                selection.Current ?? PlayerTarget.Find(Playing,owner.BrowserPlaying):null);
+            owner.NativeCapture=native!=null;
+            selection.UpdateFocus(native!=null?null:next);
+            if(!owner.Enabled)next=null;
+            if(overlay!=null && next!=overlay.Target)Stop();
+            if(next!=null && !PlayerTarget.BrowserWindow(next.Handle) && owner.Settings is { FgEngine:"lsfg",Upscale:false }){
+                if(overlay!=null)Stop();
+                owner.PlayerStatus(new("External","Original picture · LSFG",Hdr:next.Hdr,Fullscreen:IsFull(next)),next.Handle);
+                return;
+            }
+            if(next==null){
+                if(owner.Local!=null)owner.PlayerStatus(null);
+                return;
+            }
+            if(overlay==null && Environment.TickCount64>=retry){
+                Trace(next.ToString());
+                owner.PlayerStatus(new("Starting","Preparing "+next.Name+" video"));
+                overlay=new PlayerOverlay(next,owner);
+                overlay.Show();
+            }
+            if(overlay?.Failure is string reason){
+                Trace(reason);
+                Stop();
+                owner.PlayerStatus(new("Unsupported","Player enhancement unavailable"));
+                retry=Environment.TickCount64+1500;
+            }
+            overlay?.RefreshPlayback();
+        }catch(Exception ex){selection.UpdateFocus(null);Trace(ex.ToString());Stop();retry=Environment.TickCount64+2500;}
+    }
+    internal static bool IsFull(PlayerTarget target){
+        var screen=Screen.FromHandle(target.Handle).Bounds;
+        return target.Frame.Contains(screen) && (target.NativeVideo || target.Video.Width>=screen.Width*.8 && target.Video.Height>=screen.Height*.65);
+    }
+    void Stop()
+    {
+        var surface=overlay;
+        overlay=null;
+        surface?.Dispose();
+        owner.PlayerStatus(null);
+    }
+    public void Dispose(){timer.Stop();selection.Dispose();Stop();}
+}
+
+sealed class PlayerOverlay:Form
+{
+    public readonly PlayerTarget Target;
+    public string? Failure {get;private set;}
+    readonly Coordinator owner;
+    readonly WebView2 view=new(){Dock=DockStyle.Fill};
+    CoreWebView2SharedBuffer? buffer;
+    PlayerCapture? capture;
+    long lastFrame;
+    string? sentHash;
+    int frames;
+    bool closed;
+    const string Url="https://renderer.framerefine.local/player.html";
+
+    public PlayerOverlay(PlayerTarget target,Coordinator coordinator)
+    {
+        Target=target;
+        owner=coordinator;
+        FormBorderStyle=FormBorderStyle.None;
+        ShowInTaskbar=false;
+        StartPosition=FormStartPosition.Manual;
+        AutoScaleMode=AutoScaleMode.None;
+        Bounds=target.Video;
+        TopMost=true;
+        Opacity=0;
+        Controls.Add(view);
+        Shown+=Initialize;
+    }
+    protected override bool ShowWithoutActivation=>true;
+    protected override CreateParams CreateParams {
+        get {
+            var cp=base.CreateParams;
+            // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED
+            cp.ExStyle|=0x080800A0;
+            return cp;
+        }
+    }
+    async void Initialize(object? sender,EventArgs e)
+    {
+        try {
+            var environment=await CoreWebView2Environment.CreateAsync(null,Path.Combine(Bridge.Folder,"Renderer"));
+            if(closed)return;
+            await view.EnsureCoreWebView2Async(environment);
+            if(closed)return;
+            var core=view.CoreWebView2;
+            core.Settings.AreDefaultContextMenusEnabled=false;
+            core.Settings.AreDevToolsEnabled=false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled=false;
+            core.Settings.IsZoomControlEnabled=false;
+            core.Settings.AreHostObjectsAllowed=false;
+            core.SetVirtualHostNameToFolderMapping("renderer.framerefine.local",Path.Combine(AppContext.BaseDirectory,"extension"),
+                CoreWebView2HostResourceAccessKind.Deny);
+            core.NavigationStarting+=(_,arg)=>arg.Cancel=arg.Uri!=Url;
+            core.ProcessFailed+=(_,arg)=>Failure=arg.ProcessFailedKind.ToString();
+            core.WebMessageReceived+=Message;
+            core.Navigate(Url);
+        }catch(Exception ex){if(!closed)Failure=ex.ToString();}
+    }
+    void Message(object? sender,CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        if(closed || e.Source!=Url)return;
+        try {
+            using var json=JsonDocument.Parse(e.WebMessageAsJson);
+            var message=json.RootElement;
+            switch(message.GetProperty("type").GetString()){
+                case "ready":
+                    var core=view.CoreWebView2;
+                    int width=Target.Video.Width,height=Target.Video.Height;
+                    buffer=core.Environment.CreateSharedBuffer(checked((ulong)width*(ulong)height*(Target.Hdr?8UL:4UL)));
+                    core.PostSharedBufferToScript(buffer,CoreWebView2SharedBufferAccess.ReadOnly,
+                        JsonSerializer.Serialize(new {width,height,hdr=Target.Hdr,white=Target.WhiteScale,nativeWidth=Target.InputWidth,nativeHeight=Target.InputHeight}));
+                    break;
+                case "start":
+                    Players.Trace("Renderer ready");
+                    capture=new PlayerCapture(Target,buffer!.Buffer,()=>owner.Settings.Upscale && !Target.NativeVideo,(ts,half)=>Post(()=>Present(ts,half)),reason=>Post(()=>Failure=reason));
+                    break;
+                case "consumed":
+                    capture?.Consumed();
+                    break;
+                case "shown":
+                    if(++frames>=2 && Opacity<.5)Opacity=.999;
+                    lastFrame=Environment.TickCount64;
+                    break;
+                case "stats":
+                    var stats=message.GetProperty("metrics").Deserialize<Metrics>(Bridge.Json);
+                    Players.Trace(message.GetRawText());
+                    if(stats!=null)owner.PlayerStatus(stats with{Adapter=Target.Name+" · "+stats.Adapter,Fullscreen=Players.IsFull(Target),Path=Target.NativeVideo?"Native HDR · scRGB":stats.Path},Target.Handle);
+                    break;
+                case "error": Failure=message.GetProperty("reason").GetString();break;
+            }
+        }catch(Exception ex){Failure=ex.ToString();}
+    }
+    void Post(Action action)
+    {
+        if(closed)return;
+        try {BeginInvoke(()=>{if(!closed)action();});}
+        catch(InvalidOperationException){}
+    }
+    void Present(long timestamp,bool half)
+    {
+        if(!owner.Enabled || (!owner.Settings.Players && !Target.NativeVideo) || half && !owner.Settings.Upscale){capture?.Consumed();return;}
+        try {
+            if(sentHash!=owner.Model?.Sha256){
+                view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {residual=owner.Model},Bridge.Json));
+                sentHash=owner.Model?.Sha256;
+            }
+            var settings=Target.NativeVideo || PlayerTarget.BrowserWindow(Target.Handle)
+                ? owner.Settings with {FgEngine="builtin"} : owner.Settings;
+            view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {timestamp,half,settings,lsfgActive=owner.LsfgActive},Bridge.Json));
+        }catch(Exception ex){Failure=ex.Message;}
+    }
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,uint command);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
+    bool CoveredByPlayer(){
+        // A renderer recreating its swap chain can move above the overlay.
+        for(var h=GetWindow(Handle,3);h!=IntPtr.Zero;h=GetWindow(h,3))
+            if(h==Target.Handle)return true;
+        return false;
+    }
+    public void RefreshPlayback()
+    {
+        if(Opacity>.5 && Target.Foreground && !owner.LsfgActive && CoveredByPlayer())
+            SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x0013);
+        if(lastFrame!=0 && Environment.TickCount64-lastFrame>1100){
+            Opacity=0;
+            frames=0;
+            lastFrame=0;
+            owner.PlayerStatus(null);
+        }
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if(disposing && !closed){
+            closed=true;
+            capture?.Dispose();
+            buffer?.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}

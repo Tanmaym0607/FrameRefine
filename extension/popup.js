@@ -1,0 +1,173 @@
+(() => {
+  const desktop=location.hostname==='dashboard.framerefine.local';
+  const $=id=>document.getElementById(id);
+  const port=desktop?window.chrome?.webview:chrome.runtime.connect({name:'popup'});
+  const post=(type,field,value)=>port?.postMessage({type,field,value});
+  const change=(field,value)=>post('change',field,value);
+  let state,dragging;
+  const entries={
+    mode:{off:'Off',efficient:'Efficient',balanced:'Balanced',max:'Max Quality',aggressive:'Aggressive',adaptive:'Adaptive'},
+    preset:{detail:'Prioritize detail',stability:'Prioritize stability'},
+    fgEngine:{off:'Off',builtin:'FrameRefine',lsfg:'LSFG 4.0 · local players'},
+    cadence:{fixed:'Fixed',adaptive:'Adaptive'},
+    multiplier:{2:'2×',3:'3×',4:'4×',5:'5×',6:'6×'},
+    power:{ac:'Plugged in only',always:'Always allow',off:'Disabled'},
+    captureApi:{1:'DXGI',0:'Windows capture'},
+    latency:{1:'1 frame',2:'2 frames',3:'3 frames'}
+  };
+  const descriptions={
+    mode:{
+      off:'Keep the source picture. Frame generation can stay enabled.',
+      efficient:'Fast spatial reconstruction with light cleanup. Lowest GPU load.',
+      balanced:'An eight-channel neural network restores luminance detail when enlarging a source.',
+      max:'16-channel reconstruction with a choice of texture detail or temporal stability.',
+      aggressive:'Combines neural predictions, corrects luminance and synthesizes fine texture using nearby patterns. Detail can be invented, particularly around text.',
+      adaptive:'Automatically switches between Efficient, Balanced, Max Quality and Aggressive according to GPU time. Fixed presets stay locked.'
+    },
+    fgEngine:{
+      off:'Play at the original frame rate while retaining your selected upscaler.',
+      builtin:'FrameRefine estimates motion between frames. Supports windowed and fullscreen playback.',
+      lsfg:'LSFG runs in focused fullscreen local players. Exit its separate tray app first. Browsers use FrameRefine with the same FPS target to prevent black screens.'
+    },
+    cadence:{fixed:'Request an integer number of output frames per input frame. The actual rate depends on your display and GPU.',adaptive:'Set a target FPS. Auto follows display refresh. This controls frame generation independently from upscaling.'},
+    preset:{detail:'Emphasize edges and fine texture.',stability:'Blend more motion-aligned history to reduce shimmer.'},
+    captureApi:{0:'Windows Graphics Capture gets the selected window. Use DXGI to include a separate local enhancement overlay.',1:'Desktop Duplication captures the visible display. Use this for layered local video players.'},
+    latency:{default:'Maximum queued frames. A shorter queue can reduce delay. A longer queue can help pacing.'},
+    flowScale:{default:'Resolution used for motion estimation. Higher values may improve boundaries at a higher GPU cost.'}
+  };
+  const label=(id,name)=>'<span class="caption"><label for="'+id+'">'+name+'</label>'+(descriptions[id]?'<button class="info" aria-expanded="false" data-info="'+id+'" aria-label="About '+name+'">i</button>':'')+'</span>';
+  const row=(id,name,control)=>'<div class="row" id="'+id+'Row">'+label(id,name)+'<div class="control">'+control+'</div></div><p hidden class="help" id="'+id+'Help"></p>';
+  const options=id=>Object.entries(entries[id]).map(([v,title])=>'<option value="'+v+'">'+title+'</option>').join('');
+  const select=(id,title)=>row(id,title,'<select name="'+id+'" id="'+id+'">'+options(id)+'</select>');
+  const check=(id,name)=>'<label class="check">'+name+'<input type="checkbox" id="'+id+'"></label>';
+  const slider=(id,name,min,max,step)=>row(id,name,'<input id="'+id+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'"><output id="'+id+'Pct"></output>');
+  const head=(title,key,shortcut)=>'<header><h2>'+title+'</h2>'+(key?'<button id="'+key+'" title="Toggle '+title+'"><span></span> · '+shortcut+'</button>':'')+'</header>';
+  if(!desktop)document.body.classList.add('popup');
+  document.body.innerHTML=
+    '<nav><button id="upscalingTab" aria-selected="true">'+(desktop?'Playback':'Upscaling')+'</button>'+
+    '<button id="generationTab" aria-selected="false">'+(desktop?'Image processing':'Frame generation')+'</button>'+
+    '<span class="end"><kbd>Shift + Alt + S</kbd><button id="togglePair">Pause</button></span></nav>'+
+    '<main id="video" data-tab="quality"><div class="status"><b id="status">Connecting…</b><span id="info"></span><button id="resume" hidden>Start FrameRefine</button></div>'+
+    '<section class="grid" id="settings"><div class="stack generation"><article>'+
+    head('Frame generation','toggleFG','Ctrl+Shift+F')+select('fgEngine','Type')+select('cadence','Mode')+
+    select('multiplier','Multiplier')+row('dynamicFps','Target FPS','<input type="number" placeholder="Auto" id="dynamicFps" min="1" max="1000" step="1"><button id="autoCap">Auto</button>')+
+    slider('flowScale','Flow scale',25,100,5)+'<p class="note" id="generationInfo"></p></article>'+
+    '<article id="nativeCards">'+head('Capture & rendering')+select('captureApi','Capture API')+select('latency','Max latency')+
+    check('lsHdr','HDR support')+'<p class="note">Default sync · Queue target 1 · G-Sync support</p></article></div>'+
+    '<div class="stack quality"><article>'+head('Scaling','toggleUpscale','Ctrl+Shift+X')+
+    select('mode','Type')+select('preset','Priority')+check('compare','Split preview')+slider('split','Divider',1,99,1)+
+    '<p id="qualityNote" class="note"></p></article>'+
+    '<article>'+head('Playback')+select('power','Power')+check('indicator','Show preset and FPS')+
+    (desktop?check('players','Enhance local players')+check('startup','Open on Windows startup'):check('hdrPriority','RTX Video HDR compatibility'))+
+    check('nativeHdr','Upscale native HDR in fullscreen')+check('originalSdr','Original video on HDR displays')+
+    '<p id="hdrNote" class="note"></p></article></div></section>'+
+    '<div class="links"><span id="connection"></span>'+(desktop?'<button id="folder">Open extension folder ↗</button>':'')+'</div>'+
+    (desktop?'<details><summary>Playback details & shortcuts</summary><p class="note" id="gpu"></p><p class="note" id="shortcuts"></p></details>':'')+
+    '</main><main id="studio" hidden></main>';
+  const show=(id,on)=>$(id).hidden=!on;
+  function tab(second){
+    $('upscalingTab').setAttribute('aria-selected',!second);
+    $('generationTab').setAttribute('aria-selected',second);
+    if(desktop){
+      show('video',!second);show('studio',second);show('togglePair',!second);
+      document.querySelector('kbd').hidden=second;
+      if(second)window.openImageStudio(state);
+    }else $('video').dataset.tab=second?'generation':'quality';
+  }
+  $('upscalingTab').onclick=()=>tab(false);
+  $('generationTab').onclick=()=>tab(true);
+  for(const key of ['toggleFG','toggleUpscale','togglePair','folder'])if($(key))$(key).onclick=()=>post(key);
+  $('resume').onclick=async()=>{
+    try{
+      const reply=await chrome.runtime.sendNativeMessage('com.framerefine.desktop',{type:'resume'});
+      if(reply?.settings){render(reply);post('reconnect');}
+    }catch{$('info').textContent='Start FrameRefine from the Windows Start menu.';}
+  };
+  function hint(id){
+    const help=descriptions[id];
+    $(id+'Help').textContent=help[$(id).value]||help.default;
+  }
+  for(const button of document.querySelectorAll('[data-info]'))button.onclick=()=>{
+    const id=button.dataset.info;
+    const help=$(id+'Help');hint(id);help.hidden=!help.hidden;
+    button.setAttribute('aria-expanded',!help.hidden);
+  };
+  $('autoCap').onclick=()=>change('dynamicFps',0);
+  for(const el of document.querySelectorAll('#settings select,#settings input')){
+    const id=el.id;
+    if(el.type==='range'){
+      el.onpointerdown=()=>dragging=id;
+      el.onlostpointercapture=()=>dragging=null;
+      el.oninput=()=>{$(id+'Pct').textContent=el.value+'%';if(id==='split')change(id,+el.value);};
+    }
+    el.onchange=()=>{
+      if(!el.reportValidity())return;
+      const v=el.type==='checkbox'?el.checked:el.value;
+      if(id==='mode' && v==='off')change('upscale',false);
+      else if(id==='fgEngine' && v==='off')change('frames',1);
+      else if(id==='fgEngine'){
+        change(id,v);
+        if(state.settings.frames===1)change('frames',state.settings.lastFrames??0);
+      }
+      else if(id==='cadence')change('frames',v==='adaptive'?0:Math.max(2,state.settings.lastFrames||2));
+      else if(id==='multiplier')change('frames',+v);
+      else if(id==='startup'||id==='hdrPriority')post(id,null,v);
+      else change(id,['flowScale','dynamicFps','split','latency','captureApi'].includes(id)?+v:v);
+    };
+  }
+  $('dynamicFps').onkeydown=e=>{
+    if(e.key==='Enter'&&e.target.reportValidity())e.target.blur();
+    if(e.key==='Escape'){e.target.value=state.settings.dynamicFps||'';e.target.blur();}
+  };
+  function render(data){
+    state=data;
+    const s=data?.settings,m=data?.stats;
+    show('settings',!!s);show('resume',!s&&!desktop);
+    if(!s){$('status').textContent='Disconnected';$('info').textContent='Start the desktop app.';return;}
+    const fg=s.frames!==1,external=s.fgEngine==='lsfg',on=!!s.upscale||fg;
+    const fields={...s,mode:s.upscale?(s.mode==='experimental'?'aggressive':s.mode):'off',cadence:s.frames===0?'adaptive':'fixed',
+      multiplier:Math.max(2,s.frames),dynamicFps:s.dynamicFps||'',fgEngine:fg?s.fgEngine:'off',startup:data.startup,hdrPriority:data.hdrPriority};
+    for(const [key,value] of Object.entries(fields)){
+      const input=$(key);if(!input||dragging===key)continue;
+      if(input.type==='checkbox')input.checked=!!value;
+      else if(input.matches('select,input') && !(input.type==='number'&&input===document.activeElement)){
+        if(input.value!==String(value))input.value=value;
+        if(input.type==='range')$(key+'Pct').textContent=value+'%';
+      }
+    }
+    for(const key of Object.keys(descriptions))if(!$(key+'Help').hidden)hint(key);
+    for(const [id,enabled] of [['toggleUpscale',s.upscale],['toggleFG',fg]]){
+      $(id).querySelector('span').textContent=enabled?'On':'Off';
+      $(id).setAttribute('aria-pressed',enabled);
+    }
+    $('togglePair').disabled=!on;
+    $('togglePair').textContent=s.suspended?'Resume':'Pause';
+    show('presetRow',s.upscale && s.mode==='max');
+    show('splitRow',s.upscale && s.compare);
+    $('compare').disabled=!s.upscale;
+    show('cadenceRow',fg);show('multiplierRow',fg && s.frames>1);
+    show('dynamicFpsRow',s.frames===0);show('flowScaleRow',fg && external);
+    show('nativeCards',fg && external);
+    for(const key of Object.keys(descriptions))if($(key+'Row').hidden){$(key+'Help').hidden=true;document.querySelector('[data-info="'+key+'"]').setAttribute('aria-expanded',false);}
+    $('generationInfo').textContent=!fg?'Original frame rate':external?data.lsfgStatus||'Use a focused fullscreen video.':m?.interpolating?'Generating intermediate frames':'Built-in motion interpolation';
+    $('qualityNote').textContent=s.compare&&s.upscale?'Original on the left · Drag the divider to compare.':descriptions.mode[fields.mode];
+    $('hdrNote').textContent=s.originalSdr?'Both effects pause on HDR displays.':s.nativeHdr?'Fullscreen HDR uses Windows HDR capture. SDR uses the separate RTX Video HDR path.':'Native HDR stays in the original player.';
+    const active=data.enabled && (m?.state==='Active'||data.lsfgActive);
+    $('status').classList.toggle('on',!!active);
+    $('status').textContent=s.suspended?'Paused':!data.enabled?'Inactive':data.lsfgActive?'LSFG active':m?.state||'Ready';
+    $('info').textContent=data.error|| (s.suspended?'Press Shift + Alt + S in the player to resume.':s.power==='off'?'Power policy disabled':s.power==='ac'&&!data.online?'Waiting for AC power':!on?'Both effects off':
+      m?.state==='Active'?[m.source+' → '+m.output,data.lsfgActive?'LSFG external':m.fps+' → '+m.rendered+' FPS',m.path||m.mode].join('   ·   '):
+      m?.reason||'Waiting for visible video');
+    $('connection').textContent=(data.online?'Plugged in':'On battery')+'   ·   '+(desktop?(data.connections?'Browser connected':'Desktop ready'):'Shift + Alt + S toggles both effects');
+    if(desktop){
+      $('gpu').textContent=[m?.model,m?.adapter,m?.ms?m.ms+' ms':'',m?.viewport?'Player '+m.viewport:'',data.gpu].filter(Boolean).join(' · ');
+      $('shortcuts').textContent=data.captureHint;
+    }
+  }
+  if(desktop){
+    port?.addEventListener('message',event=>render(event.data));post('ready');
+  }else{
+    port.onMessage.addListener(render);
+    port.onDisconnect.addListener(()=>render({offline:true}));
+  }
+})();
