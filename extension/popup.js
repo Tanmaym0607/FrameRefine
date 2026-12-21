@@ -151,7 +151,10 @@
     for(const key of Object.keys(descriptions))if($(key+'Row').hidden){$(key+'Help').hidden=true;document.querySelector('[data-info="'+key+'"]').setAttribute('aria-expanded',false);}
     $('generationInfo').textContent=!fg?'Original frame rate':external?data.lsfgStatus||'Use a focused fullscreen video.':m?.interpolating?'Generating intermediate frames':'Built-in motion interpolation';
     $('qualityNote').textContent=s.compare&&s.upscale?'Original on the left · Drag the divider to compare.':descriptions.mode[fields.mode];
-    $('hdrNote').textContent=s.originalSdr?'Both effects pause on HDR displays.':s.nativeHdr?'Fullscreen HDR uses Windows HDR capture. SDR uses the separate RTX Video HDR path.':'Native HDR stays in the original player.';
+    const amd=/(^| · )AMD$/.test(m?.adapter||'');
+    $('hdrNote').textContent=s.originalSdr?'Both effects pause on HDR displays.':amd?
+      'AMD WebGPU renders SDR directly. '+(s.nativeHdr?'Fullscreen HDR uses Windows HDR capture.':'Native HDR stays in the original player.'):
+      s.nativeHdr?'Fullscreen HDR uses Windows HDR capture. SDR uses the separate RTX Video HDR path.':'Native HDR stays in the original player.';
     const active=data.enabled && (m?.state==='Active'||data.lsfgActive);
     $('status').classList.toggle('on',!!active);
     $('status').textContent=s.suspended?'Paused':!data.enabled?'Inactive':data.lsfgActive?'LSFG active':m?.state||'Ready';
@@ -160,7 +163,7 @@
       m?.reason||'Waiting for visible video');
     $('connection').textContent=(data.online?'Plugged in':'On battery')+'   ·   '+(desktop?(data.connections?'Browser connected':'Desktop ready'):'Shift + Alt + S toggles both effects');
     if(desktop){
-      $('gpu').textContent=[m?.model,m?.adapter,m?.ms?m.ms+' ms':'',m?.viewport?'Player '+m.viewport:'',data.gpu].filter(Boolean).join(' · ');
+      $('gpu').textContent=[m?.model,m?.adapter,m?.ms?m.ms+' ms':'',m?.viewport?'Player '+m.viewport:'',amd?'':data.gpu].filter(Boolean).join(' · ');
       $('shortcuts').textContent=data.captureHint;
     }
   }

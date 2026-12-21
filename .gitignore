@@ -11,6 +11,7 @@ __pycache__/
 /tests/*
 !/tests/dynamic-fps.cjs
 !/tests/render-size.cjs
+!/tests/adapter.cjs
 *.pt
 *.pth
 *.safetensors

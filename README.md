@@ -4,6 +4,14 @@
 
 For unattended installation with a quiet tray launch at sign-in, run `FrameRefine-Setup.exe --install --startup`. This installs the files and shortcuts for the current Windows user. Start the installed app with `--tray` for the current session. Browser extension loading remains a separate step. Other desktop Chromium distributions need Manifest V3, native messaging, hardware WebGPU and a compatible video surface. For a browser with a separate documented Windows native host registry root, run the installed `Register-ChromiumBrowser.ps1 -BrowserRoot 'Vendor\Product'` with that browser's actual root under HKCU\Software.
 
+## Radeon playback preview
+
+The Windows renderer follows the hardware WebGPU adapter Chromium or WebView2 supplies. It does not switch Windows graphics preferences. On an identified AMD adapter, integrated or discrete, browser SDR uses the direct canvas, even on an HDR display. Native HDR detection stays separate. The dashboard omits NVIDIA hardware counters for AMD rendering. Hidden vendor identifiers retain the default behavior.
+
+Radeon frame generation alone uses two full-size frame textures and a motion grid. The neural path can reuse released feature maps. The same models, preset choices and output dimensions apply. CUDA training and NVIDIA RTX Video HDR remain NVIDIA-specific. This preview needs hardware validation on Radeon. Installing it updates the existing FrameRefine installation.
+
+Run `node tests/adapter.cjs` for vendor and texture allocation checks. On a target system verify the reported adapter in Playback details, visible video and the FPS counter with both effects and FG alone. Check fullscreen, seek, pause, local players and image export separately.
+
 ## Playback controls
 
 Press **Shift+Alt+S** to suspend or restore the selected pair of effects. Use **Ctrl+Shift+X** for upscaling and **Ctrl+Shift+F** for frame generation while the player is focused. Click the video first on pages with multiple controls. Both the popup and the dashboard also offer independent switches. Adaptive frame generation retains its FPS cap. Switching both effects off releases rendering resources. Existing AC and power restrictions still apply.

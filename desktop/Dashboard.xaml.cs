@@ -112,9 +112,14 @@ public partial class Dashboard: Window
     public void UpdateGpu()
     {
         if(!IsVisible)return;
-        gpu=owner.Current?.State=="Active"?Gpu.Read():"—";
+        // A hybrid system can also have an idle NVIDIA GPU. Its NVML
+        // counters would describe the wrong device for Radeon playback.
+        var stats=owner.Current;
+        gpu=stats?.State!="Active"?"—":IsRadeon(stats)?"":Gpu.Read();
         Refresh();
     }
+    static bool IsRadeon(Metrics stats) => stats.Adapter=="AMD" ||
+        stats.Adapter?.EndsWith(" · AMD",StringComparison.Ordinal)==true;
     void Refresh()
     {
         if(!ready || !IsVisible || view?.CoreWebView2==null)return;

@@ -116,7 +116,7 @@
   let preferHDR=false, display;
   const client=chrome.runtime?.getManifest?.()?.version||'test';
   const hdrAvailable=()=>display?.hdr ?? hdrScreen.matches;
-  const outputPath=s=>!preferHDR?'SDR':!hdrAvailable()?'Windows HDR off':
+  const outputPath=s=>s.engine?.amd?'SDR · AMD WebGPU':!preferHDR?'SDR':!hdrAvailable()?'Windows HDR off':
     s.output?'SDR video output':'Video path unavailable';
   const presentation=s=>({fullscreen:!!document.fullscreenElement?.contains(s.video),focused:document.hasFocus(),viewport:s.pw+' × '+s.ph,path:outputPath(s),client});
   const hdrScreen=matchMedia('(dynamic-range: high)');
@@ -538,7 +538,7 @@
       }
       s.engine=engine;
       engine.setResidual(residual);
-      if(preferHDR && hdrAvailable() && !streamFailed.has(v)){
+      if(!engine.amd && preferHDR && hdrAvailable() && !streamFailed.has(v)){
         try{
           s.videoSurface=true;
           if(!position(s)){stop();return;}

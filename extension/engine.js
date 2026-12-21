@@ -50,13 +50,21 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     return 1+extra;
   }
 
+  // Classify the renderer Chromium actually chose. Never select another
+  // adapter or infer a vendor from the display on hybrid laptops.
+  static isAmdVendor(vendor) {
+    return /^(?:amd|ati|advanced micro devices|radeon)\b|^(?:0x)?1002$/i.test((vendor||'').trim());
+  }
+
   static async create(canvas, hdr, fault) {
     if (!navigator.gpu) throw Error('WebGPU unavailable');
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter || adapter.info?.isFallbackAdapter) throw Error('Hardware WebGPU unavailable');
     const device = await adapter.requestDevice();
     const engine = new this(device, fault);
-    engine.adapter = adapter.info?.vendor || 'GPU';
+    const vendor = adapter.info?.vendor || 'GPU';
+    engine.amd = this.isAmdVendor(vendor);
+    engine.adapter = engine.amd ? 'AMD' : vendor;
     try {
       await engine.configure(canvas,hdr);
       return engine;
@@ -198,6 +206,19 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       this.raw=this.texture(w,h);
       this.base=this.texture(w,h);
     }
+    // Shared-memory Radeon devices need only two full frames for FG alone.
+    // Clear references from prior full reconstruction sessions on a toggle.
+    if(this.amd && this.fgOnly){
+      this.raw=this.base=this.fresh=this.older=this.inverse=this.priorFlow=null;
+      this.highPass=this.prediction=null;
+      this.old=this.texture(ow,oh);
+      this.current=this.texture(ow,oh);
+      this.flow=this.texture(Math.ceil(ow/12),Math.ceil(oh/12));
+      this.passes=[];
+      this.views=views;
+      this.cascade=cascade;
+      return;
+    }
     this.fresh=this.texture(ow,oh);
     this.old=this.texture(ow,oh);
     this.older=this.texture(ow,oh);
@@ -219,7 +240,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     if(views>1){
       // Every view uses the same trained weights. Reuse the feature maps,
       // keeping only the final packed prediction for each orientation.
-      const predictions=[this.prediction], mirrored=this.texture(w,h);
+      const predictions=[this.prediction], mirrored=(this.amd && pool.pop()) || this.texture(w,h);
       for(const op of views===4?['flipX','flipY','flipXY']:['flipXY']){
         this.passes.push({pipeline:this.pipelines[op],inputs:[this.base],output:mirrored});
         predictions.push(this.planNetwork(mirrored,model,pool));
@@ -230,7 +251,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     if(this.refined){
       const [a,b,c,d,e]=this.refiner.pipelines;
       const step=(pipeline,...inputs)=>{
-        const output=this.texture(w,h);
+        // Only take dead source-size feature maps. The cascade owns a
+        // separate pool at double resolution.
+        const output=(this.amd && pool.pop()) || this.texture(w,h);
         this.passes.push({pipeline,inputs,output});
         return output;
       };
