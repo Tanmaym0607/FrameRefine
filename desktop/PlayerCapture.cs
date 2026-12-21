@@ -96,6 +96,7 @@ sealed class PlayerCapture : IDisposable
                 target.Hdr?DirectXPixelFormat.R16G16B16A16Float:DirectXPixelFormat.B8G8R8A8UIntNormalized,2,item.Size);
             session=pool.CreateCaptureSession(item);
             session.IsCursorCaptureEnabled=false;
+            BrowserVideo.HideBorder(session);
             pool.FrameArrived+=Arrived;
             session.StartCapture();
         }catch{Dispose();throw;}

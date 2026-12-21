@@ -1,0 +1,195 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Numerics;
+
+namespace FrameRefine;
+
+// Finds a playing video in a browser window from its pixels alone. A page is
+// bit-for-bit still between frames, so repeated change marks moving pictures.
+// The rectangle then snaps to the step between the picture and the page. A
+// slightly wrong rectangle is harmless: the same pixels return to the same place.
+sealed unsafe class VideoLocator
+{
+    const int Cell=8, Block=16, History=12;
+    int width,height,cols,rows,ticks,stable,idle;
+    byte[] previous=[];
+    ushort[] bits=[];
+    Rectangle candidate;
+    byte* data;
+    int pitch;
+    byte[] ring=[];
+    public Rectangle? Current {get;private set;}
+
+    public void Reset(){width=0;Current=null;}
+
+    // BGRA pixels. Green stands in for brightness.
+    int Luma(int x,int y)=>data[(long)y*pitch+x*4+1];
+
+    public Rectangle? Update(IntPtr pixels,int rowPitch,int w,int h,bool playing)
+    {
+        data=(byte*)pixels;pitch=rowPitch;
+        if(w!=width || h!=height){
+            width=w;height=h;cols=w/Cell;rows=h/Cell;ticks=stable=idle=0;
+            previous=new byte[cols*rows*2];bits=new ushort[cols*rows];
+            Current=null;candidate=default;
+        }
+        if(cols<20 || rows<12)return Current=null;
+        bool inside=false;
+        for(int y=0,i=0;y<rows;y++)for(int x=0;x<cols;x++,i++){
+            byte a=(byte)Luma(x*Cell+2,y*Cell+3),b=(byte)Luma(x*Cell+6,y*Cell+7);
+            bool changed=ticks>0 && (a!=previous[2*i] || b!=previous[2*i+1]);
+            previous[2*i]=a;previous[2*i+1]=b;
+            bits[i]=(ushort)((bits[i]<<1 | (changed?1:0)) & ((1<<History)-1));
+            if(changed && Current is {} v && v.Contains(x*Cell+4,y*Cell+4))inside=true;
+        }
+        ticks++;
+        if(Current is {} shown){
+            // Scrolling or a layout change moves the page around the picture.
+            if(RingChanged(shown)){Restart();return null;}
+            idle=inside?0:idle+1;
+            if(idle>(playing?100:20)){Restart();return null;}
+        }
+        if(ticks<6)return Current;
+        var found=Find(playing);
+        if(found is not {} next){stable=0;return Current;}
+        stable=Near(next,candidate,3)?stable+1:0;
+        candidate=next;
+        if(Current is {} old){
+            // Only grow, after the larger area has settled. Quiet scenes would
+            // otherwise shrink the rectangle around whatever still moves.
+            bool grows=next.Width>=old.Width-4 && next.Height>=old.Height-4 &&
+                (next.Width>old.Width+12 || next.Height>old.Height+12);
+            bool shrinks=(long)next.Width*next.Height<.7*old.Width*old.Height;
+            if(grows && stable>=5 || shrinks && stable>=16)Publish(next);
+        }else if(stable>=(playing?2:6))Publish(next);
+        return Current;
+    }
+    void Restart()
+    {
+        Current=null;stable=0;idle=0;ticks=0;candidate=default;
+        Array.Clear(bits);
+    }
+    void Publish(Rectangle r){Current=r;idle=0;stable=0;ring=Ring(r);}
+
+    static bool Near(Rectangle a,Rectangle b,int d)=>Math.Abs(a.Left-b.Left)<=d && Math.Abs(a.Top-b.Top)<=d &&
+        Math.Abs(a.Right-b.Right)<=d && Math.Abs(a.Bottom-b.Bottom)<=d;
+
+    byte[] Ring(Rectangle r)
+    {
+        const int gap=4;
+        var list=new List<byte>();
+        for(int x=r.Left;x<r.Right;x+=16){
+            if(r.Top>=gap)list.Add((byte)Luma(x,r.Top-gap));
+            if(r.Bottom+gap<=height)list.Add((byte)Luma(x,r.Bottom+gap-1));
+        }
+        for(int y=r.Top;y<r.Bottom;y+=16){
+            if(r.Left>=gap)list.Add((byte)Luma(r.Left-gap,y));
+            if(r.Right+gap<=width)list.Add((byte)Luma(r.Right+gap-1,y));
+        }
+        return list.ToArray();
+    }
+    bool RingChanged(Rectangle r)
+    {
+        var now=Ring(r);
+        if(now.Length!=ring.Length)return true;
+        int changed=0;
+        for(int i=0;i<now.Length;i++)if(Math.Abs(now[i]-ring[i])>14)changed++;
+        // Follow slow changes such as a glow around the player.
+        ring=now;
+        return now.Length>12 && changed>now.Length*.3;
+    }
+
+    Rectangle? Find(bool playing)
+    {
+        int bw=width/Block,bh=height/Block;
+        var active=new bool[bw*bh];
+        for(int y=0;y<bh;y++)for(int x=0;x<bw;x++){
+            int most=0;
+            for(int cy=0;cy<2;cy++)for(int cx=0;cx<2;cx++)
+            {
+                // Something that stopped moving, such as a scrolled page, is out.
+                int seenBits=bits[(y*2+cy)*cols+x*2+cx];
+                if((seenBits&7)!=0)most=Math.Max(most,BitOperations.PopCount((uint)seenBits));
+            }
+            active[y*bw+x]=most>=(playing?2:4);
+        }
+        var seen=new bool[active.Length];
+        var queue=new Queue<int>();
+        Rectangle best=default;
+        for(int start=0;start<active.Length;start++){
+            if(!active[start] || seen[start])continue;
+            int left=bw,right=0,top=bh,bottom=0,count=0;
+            seen[start]=true;queue.Enqueue(start);
+            while(queue.TryDequeue(out int at)){
+                int x=at%bw,y=at/bw;
+                count++;
+                left=Math.Min(left,x);right=Math.Max(right,x+1);
+                top=Math.Min(top,y);bottom=Math.Max(bottom,y+1);
+                for(int ny=Math.Max(0,y-2);ny<=Math.Min(bh-1,y+2);ny++)
+                    for(int nx=Math.Max(0,x-2);nx<=Math.Min(bw-1,x+2);nx++){
+                        int n=ny*bw+nx;
+                        if(active[n] && !seen[n]){seen[n]=true;queue.Enqueue(n);}
+                    }
+            }
+            var box=Rectangle.FromLTRB(left*Block,top*Block,right*Block,bottom*Block);
+            double fill=count/(double)((right-left)*(bottom-top));
+            if(box.Width<240 || box.Height<136 || fill<(playing?.1:.3))continue;
+            if(!playing && (double)box.Width*box.Height<.12*width*height)continue;
+            if((long)box.Width*box.Height>(long)best.Width*best.Height)best=box;
+        }
+        if(best.IsEmpty)return null;
+        var r=Snap(best);
+        double aspect=(double)r.Width/r.Height;
+        return r.Width>=240 && r.Height>=136 && aspect is >.4 and <4.6?r:null;
+    }
+
+    // Brightness of one line parallel to a side. Side: 0 left, 1 top, 2 right, 3 bottom.
+    int At(int side,int line,int along)=>side%2==0?Luma(line,along):Luma(along,line);
+    int Limit(int side)=>side%2==0?width:height;
+    bool Flat(int side,int line,int from,int to)
+    {
+        if(line<0 || line>=Limit(side))return true;
+        int rough=0,n=0;
+        for(int a=from+4;a<to-8;a+=6,n++)if(Math.Abs(At(side,line,a)-At(side,line,a+4))>4)rough++;
+        return rough<=n/40;
+    }
+    bool Blank(int side,int line,int from,int to)
+    {
+        int low=255,high=0;
+        for(int a=from+4;a<to-4;a+=6){int v=At(side,line,a);low=Math.Min(low,v);high=Math.Max(high,v);}
+        return high-low<=1;
+    }
+    double Step(int side,int inner,int outer,int from,int to)
+    {
+        int strong=0,n=0;
+        for(int a=from+4;a<to-4;a+=6,n++)if(Math.Abs(At(side,inner,a)-At(side,outer,a))>5)strong++;
+        return n==0?0:strong/(double)n;
+    }
+    Rectangle Snap(Rectangle box)
+    {
+        int[] edge=[box.Left,box.Top,box.Right,box.Bottom];
+        for(int pass=0;pass<2;pass++)for(int side=0;side<4;side++){
+            int from=side%2==0?edge[1]:edge[0], to=side%2==0?edge[3]:edge[2];
+            int dir=side<2?-1:1, limit=Limit(side);
+            int size=side%2==0?box.Width:box.Height;
+            int origin=side<2?(side==0?box.Left:box.Top):(side==2?box.Right:box.Bottom);
+            int reach=Math.Max(48,size/2),result=-1,gap=0;
+            // Walk outwards from just inside the moving area to the page.
+            for(int d=-40;d<=reach;d++){
+                int line=origin+dir*d;
+                int inner=side<2?line:line-1, outer=inner+dir;
+                if(outer<0 || outer>=limit){if(d<=48)result=side<2?0:limit;break;}
+                if(inner<0 || inner>=limit)continue;
+                if(Step(side,inner,outer,from,to)>=.55 && Flat(side,outer,from,to) && Flat(side,outer+dir,from,to) &&
+                   Flat(side,outer+2*dir,from,to)){result=line;break;}
+                // A dark picture on a dark page has no step. Stop at a blank gap.
+                gap=d>0 && Blank(side,outer,from,to)?gap+1:0;
+                if(gap>=6){result=line-dir*5;break;}
+            }
+            edge[side]=result<0?origin:result;
+        }
+        int l=edge[0]+(edge[0]&1),t=edge[1]+(edge[1]&1),r=edge[2]&~1,b=edge[3]&~1;
+        return Rectangle.FromLTRB(l,t,Math.Max(l,r),Math.Max(t,b));
+    }
+}

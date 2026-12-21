@@ -12,6 +12,7 @@ static class Program
     static void Main(string[] args)
     {
         if(args.Length==1 && args[0]=="--lsfg-worker"){LsfgNative.Run();return;}
+        if(args.Length==2 && args[0]=="--locate-video"){LocateTest.Run(args[1]);return;}
         if(args.Length>0 && args[0]==Bridge.Extension){
             try {Bridge.Relay(false).GetAwaiter().GetResult();}
             catch(Exception e) when(e is IOException or TimeoutException or InvalidDataException or UnauthorizedAccessException){}

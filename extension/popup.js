@@ -63,7 +63,7 @@
     select('mode','Type')+select('preset','Priority')+check('compare','Split preview')+slider('split','Original side',1,99,1)+
     '<p id="qualityNote" class="note"></p></article>'+
     '<article>'+head('Playback')+select('power','Power')+check('indicator','Show preset and FPS')+
-    (desktop?check('players','Enhance local players')+check('startup','Open on Windows startup'):check('hdrPriority','RTX Video HDR compatibility'))+
+    (desktop?check('players','Enhance players and browsers without the extension')+check('startup','Open on Windows startup'):check('hdrPriority','RTX Video HDR compatibility'))+
     check('nativeHdr','Upscale native HDR in fullscreen')+check('originalSdr','Original video on HDR displays')+
     '<p id="hdrNote" class="note"></p></article></div></section>'+
     '<div class="links"><span id="connection"></span>'+(desktop?'<button id="folder">Open extension folder ↗</button>':'')+'</div>'+

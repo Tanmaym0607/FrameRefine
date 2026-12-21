@@ -1,0 +1,21 @@
+name: Browser video detection
+on:
+  push:
+    branches: [no-extension]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  locate:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet publish desktop -c Release -p:NuGetAudit=false -o out -v minimal
+      - run: ./tests/locate.ps1 -App "$PWD/out/FrameRefine.exe"

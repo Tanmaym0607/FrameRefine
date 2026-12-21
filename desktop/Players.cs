@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Threading;
 using System.Windows.Forms;
 using System.Text.Json;
+using System.Linq;
 using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Web.WebView2.Core;
 using Windows.Media.Control;
@@ -35,7 +36,41 @@ sealed class Players : IDisposable
         return false;
     }
     PlayerOverlay? overlay;
-    long retry;
+    long retry,browserRetry;
+    BrowserVideo? browser;
+    // null: the browser reports no session. Muted pages often have none.
+    bool? BrowserPlaying(string name)
+    {
+        if(sessions==null)return null;
+        bool any=false;
+        foreach(var session in sessions.GetSessions()){
+            var id=session.SourceAppUserModelId;
+            // Firefox registers a hash of its install folder.
+            if(!id.Contains(name,StringComparison.OrdinalIgnoreCase) && !(name=="msedge" && id.Contains("MicrosoftEdge",StringComparison.OrdinalIgnoreCase)) &&
+               !(name=="firefox" && id.Length==16 && id.All(char.IsAsciiHexDigit)))continue;
+            any=true;
+            if(session.GetPlaybackInfo()?.PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)return true;
+        }
+        return any?false:null;
+    }
+    // Works without the extension. When the extension reports a video it wins,
+    // because it receives the original frames before the browser enlarges them.
+    PlayerTarget? FindBrowser(PlayerTarget? page)
+    {
+        if(page==null || !owner.Enabled){DropBrowser();return null;}
+        if(browser!=null && !browser.Matches(page)){
+            if(browser.Failure!=null){Trace("Browser video "+browser.Failure);browserRetry=Environment.TickCount64+5000;}
+            DropBrowser();
+        }
+        if(browser==null){
+            if(Environment.TickCount64<browserRetry)return null;
+            try{browser=new BrowserVideo(page);}
+            catch(Exception e){Trace("Browser video "+e.Message);browserRetry=Environment.TickCount64+5000;return null;}
+        }
+        browser.Playing=BrowserPlaying(page.Name)==true;
+        return browser.Current is {} video?video with{Name=PlayerTarget.BrowserTitle(video.Name)}:null;
+    }
+    void DropBrowser(){browser?.Dispose();browser=null;}
     internal static void Trace(string text)
     {
         if(Environment.GetEnvironmentVariable("FR_PLAYER_TRACE")=="1")
@@ -53,10 +88,13 @@ sealed class Players : IDisposable
     {
         try {
             var native=owner.NativeBrowser();
-            var next=native ?? (owner.Settings.Players ?
-                selection.Current ?? PlayerTarget.Find(Playing,owner.BrowserPlaying):null);
+            var chosen=owner.Settings.Players?selection.Current:null;
+            var page=native==null && chosen==null && owner.Settings.Players && !owner.BrowserPlaying?PlayerTarget.Browser():null;
+            var next=native ?? chosen ?? FindBrowser(page) ?? (owner.Settings.Players && page==null?
+                PlayerTarget.Find(Playing,owner.BrowserPlaying):null);
             owner.NativeCapture=native!=null;
-            selection.UpdateFocus(native!=null?null:next);
+            // Keep the resume shortcut available while a browser video is paused.
+            selection.UpdateFocus(native!=null?null:next ?? (page!=null && owner.Settings.Suspended?page:null));
             if(!owner.Enabled)next=null;
             if(overlay!=null && next!=overlay.Target)Stop();
             if(next!=null && !PlayerTarget.BrowserWindow(next.Handle) && owner.Settings is { FgEngine:"lsfg",Upscale:false }){
@@ -94,7 +132,7 @@ sealed class Players : IDisposable
         surface?.Dispose();
         owner.PlayerStatus(null);
     }
-    public void Dispose(){timer.Stop();selection.Dispose();Stop();}
+    public void Dispose(){timer.Stop();selection.Dispose();DropBrowser();Stop();}
 }
 
 sealed class PlayerOverlay:Form
@@ -108,13 +146,15 @@ sealed class PlayerOverlay:Form
     long lastFrame;
     string? sentHash;
     int frames;
-    bool closed;
+    bool closed,covered;
+    readonly bool inBrowser;
     const string Url="https://renderer.framerefine.local/player.html";
 
     public PlayerOverlay(PlayerTarget target,Coordinator coordinator)
     {
         Target=target;
         owner=coordinator;
+        inBrowser=!target.NativeVideo && PlayerTarget.BrowserWindow(target.Handle);
         FormBorderStyle=FormBorderStyle.None;
         ShowInTaskbar=false;
         StartPosition=FormStartPosition.Manual;
@@ -177,13 +217,13 @@ sealed class PlayerOverlay:Form
                     capture?.Consumed();
                     break;
                 case "shown":
-                    if(++frames>=2 && Opacity<.5)Opacity=.999;
+                    if(++frames>=2 && Opacity<.5 && !covered)Opacity=.999;
                     lastFrame=Environment.TickCount64;
                     break;
                 case "stats":
                     var stats=message.GetProperty("metrics").Deserialize<Metrics>(Bridge.Json);
                     Players.Trace(message.GetRawText());
-                    if(stats!=null)owner.PlayerStatus(stats with{Adapter=Target.Name+" · "+stats.Adapter,Fullscreen=Players.IsFull(Target),Path=Target.NativeVideo?"Native HDR · scRGB":stats.Path},Target.Handle);
+                    if(stats!=null)owner.PlayerStatus(stats with{Adapter=Target.Name+" · "+stats.Adapter,Fullscreen=Players.IsFull(Target),Path=Target.NativeVideo?"Native HDR · scRGB":inBrowser?"Screen capture":stats.Path},Target.Handle);
                     break;
                 case "error": Failure=message.GetProperty("reason").GetString();break;
             }
@@ -218,6 +258,12 @@ sealed class PlayerOverlay:Form
     }
     public void RefreshPlayback()
     {
+        // Step aside for menus and dialogs. The capture keeps running below.
+        if(inBrowser && covered!=Target.Covered()){
+            covered=!covered;
+            if(covered)Opacity=0;
+            else if(frames>=2)Opacity=.999;
+        }
         if(Opacity>.5 && Target.Foreground && !owner.LsfgActive && CoveredByPlayer())
             SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x0013);
         if(lastFrame!=0 && Environment.TickCount64-lastFrame>1100){

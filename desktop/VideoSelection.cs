@@ -67,11 +67,12 @@ sealed class VideoSelection : NativeWindow, IDisposable
     {
         if(!owner.Resume())return owner.Settings.Power=="off"?"Enhancement is disabled in Power.":"Waiting for AC power. Change Power to scale on battery.";
         var active=PlayerTarget.WindowTarget();
-        // The extension and the known players find their own picture. Any other
+        // Browsers and the known players find their own picture. Any other
         // window, such as a game, is captured whole.
         if(active==null)return owner.BrowserVideo?"":"Switch to a video or game before the countdown ends.";
         if(PlayerTarget.BrowserWindow(active.Handle) && owner.BrowserVideo)return "";
         if(!owner.Settings.Players)return "Turn on Enhance local players to scale this window.";
+        if(PlayerTarget.Browser()!=null)return "Looking for a playing video in this window.";
         if(PlayerTarget.Find(_=>false,true)!=null)return "";
         target=active;
         owner.Selected=true;

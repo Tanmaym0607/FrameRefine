@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -43,6 +44,40 @@ record PlayerTarget(IntPtr Handle,string Name,Rectangle Video,Rectangle Frame,bo
             }
         }
         return(false,1);
+    }
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback,IntPtr data);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h,int index);
+    [DllImport("dwmapi.dll",EntryPoint="DwmGetWindowAttribute")] static extern int GetCloaked(IntPtr handle,int attribute,out int value,int size);
+    // Only real browsers. Many chat and music apps share Chromium's window class.
+    static readonly Dictionary<string,string> Browsers=new(){
+        ["chrome"]="Chrome",["msedge"]="Edge",["brave"]="Brave",["opera"]="Opera",["vivaldi"]="Vivaldi",["chromium"]="Chromium",
+        ["arc"]="Arc",["thorium"]="Thorium",["firefox"]="Firefox",["zen"]="Zen",["librewolf"]="LibreWolf",["waterfox"]="Waterfox",["floorp"]="Floorp"
+    };
+    // The foreground browser's page area, with the process name kept in Name.
+    public static PlayerTarget? Browser()
+    {
+        var target=WindowTarget();
+        return target!=null && BrowserWindow(target.Handle) && Browsers.ContainsKey(target.Name)?target:null;
+    }
+    public static string BrowserTitle(string process)=>Browsers.GetValueOrDefault(process,process);
+    // Menus, permission prompts and other windows above the browser. The
+    // enhanced picture is topmost and must not hide them. Click-through
+    // overlays do not count.
+    public bool Covered()
+    {
+        bool covered=false;
+        EnumWindows((window,_)=>{
+            if(window==Handle)return false;
+            if(!IsWindowVisible(window) || IsIconic(window) || (GetWindowLong(window,-20)&0x20)!=0)return true;
+            GetWindowThreadProcessId(window,out int pid);
+            if(pid==Environment.ProcessId || !GetWindowRect(window,out var r))return true;
+            if(GetCloaked(window,14,out int cloaked,4)==0 && cloaked!=0)return true;
+            var overlap=Rectangle.Intersect(r.Value,Video);
+            if(overlap.Width<24 || overlap.Height<16)return true;
+            covered=true;
+            return false;
+        },IntPtr.Zero);
+        return covered;
     }
     static string ClassName(IntPtr h)
     {
@@ -91,7 +126,8 @@ record PlayerTarget(IntPtr Handle,string Name,Rectangle Video,Rectangle Frame,bo
         if(name is not ("mpc-hc" or "mpc-hc64" or "mpc-be" or "mpc-be64" or "vlc")){
             // Limit automatic fallback to a fullscreen browser/player with
             // an active Windows media session. The extension has priority.
-            if(browserActive || !(root.StartsWith("Chrome_WidgetWin") || name is "firefox" or "potplayer" or
+            // BrowserVideo locates pictures inside browser windows.
+            if(browserActive || Browsers.ContainsKey(name) || !(root.StartsWith("Chrome_WidgetWin") || name is "potplayer" or
                 "potplayermini64" or "potplayermini" or "microsoft.media.player" or "mediaplayer"))return null;
             var screen=System.Windows.Forms.Screen.FromHandle(h).Bounds;
             if(Math.Abs(bounds.Left-screen.Left)>2 || Math.Abs(bounds.Top-screen.Top)>2 ||
