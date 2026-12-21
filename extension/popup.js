@@ -1,6 +1,10 @@
 (() => {
   const desktop=location.hostname==='dashboard.framerefine.local';
   const $=id=>document.getElementById(id);
+  // This page always comes from disk. Restart an older worker after an update.
+  if(!desktop)fetch(chrome.runtime.getURL('manifest.json'),{cache:'no-store'}).then(r=>r.json()).then(disk=>{
+    if(disk.version && disk.version!==chrome.runtime.getManifest().version)chrome.runtime.reload();
+  }).catch(()=>{});
   const port=desktop?window.chrome?.webview:chrome.runtime.connect({name:'popup'});
   const post=(type,field,value)=>port?.postMessage({type,field,value});
   const change=(field,value)=>post('change',field,value);
@@ -56,7 +60,7 @@
     '<article id="nativeCards">'+head('Capture & rendering')+select('captureApi','Capture API')+select('latency','Max latency')+
     check('lsHdr','HDR support')+'<p class="note">Default sync · Queue target 1 · G-Sync support</p></article></div>'+
     '<div class="stack quality"><article>'+head('Scaling','toggleUpscale','Ctrl+Shift+X')+
-    select('mode','Type')+select('preset','Priority')+check('compare','Split preview')+slider('split','Divider',1,99,1)+
+    select('mode','Type')+select('preset','Priority')+check('compare','Split preview')+slider('split','Original side',1,99,1)+
     '<p id="qualityNote" class="note"></p></article>'+
     '<article>'+head('Playback')+select('power','Power')+check('indicator','Show preset and FPS')+
     (desktop?check('players','Enhance local players')+check('startup','Open on Windows startup'):check('hdrPriority','RTX Video HDR compatibility'))+
@@ -114,6 +118,11 @@
       else if(id==='cadence')change('frames',v==='adaptive'?0:Math.max(2,state.settings.lastFrames||2));
       else if(id==='multiplier')change('frames',+v);
       else if(id==='startup'||id==='hdrPriority')post(id,null,v);
+      else if(id==='compare'){
+        // Start a comparison in the middle. At 99% the picture looks unprocessed.
+        if(v && (state.settings.split>85 || state.settings.split<15))change('split',50);
+        change(id,v);
+      }
       else change(id,['flowScale','dynamicFps','split','latency','captureApi'].includes(id)?+v:v);
     };
   }
@@ -160,14 +169,15 @@
     show('nativeCards',fg && external);
     for(const key of Object.keys(descriptions))if($(key+'Row').hidden){$(key+'Help').hidden=true;document.querySelector('[data-info="'+key+'"]').setAttribute('aria-expanded',false);}
     $('generationInfo').textContent=!fg?'Original frame rate':external?data.lsfgStatus||'Use a focused fullscreen video.':m?.interpolating?'Generating intermediate frames':'Built-in motion interpolation';
-    $('qualityNote').textContent=s.compare&&s.upscale?'Original on the left · Drag the divider to compare.':descriptions.mode[fields.mode];
+    $('qualityNote').textContent=s.compare&&s.upscale?s.split+'% of the picture is the original, '+(100-s.split)+'% is enhanced. Turn off Split preview to enhance everything.':descriptions.mode[fields.mode];
     $('hdrNote').textContent=s.originalSdr?'Both effects pause on HDR displays.':s.nativeHdr?'Fullscreen HDR uses Windows HDR capture. SDR uses the separate RTX Video HDR path.':'Native HDR stays in the original player.';
     const active=data.enabled && (m?.state==='Active'||data.lsfgActive);
     $('status').classList.toggle('on',!!active);
     $('status').textContent=s.suspended?'Paused':!data.enabled?'Inactive':data.lsfgActive?'LSFG active':m?.state||'Ready';
     $('info').textContent=data.error|| (s.suspended?'Press Shift + Alt + S in the player to resume.':s.power==='off'?'Power policy disabled':s.power==='ac'&&!data.online?'Waiting for AC power':!on?'Both effects off':
       m?.state==='Active'?[m.source+' → '+m.output,data.lsfgActive?'LSFG external':m.fps+' → '+m.rendered+' FPS',m.path||m.mode].join('   ·   '):
-      m?.reason||'Waiting for visible video');
+      m?.reason||(desktop&&data.connections?'Browser connected. Bring a playing video into view.':'Waiting for visible video'));
+    if(active && s.compare && s.upscale && s.split>=85)$('info').textContent='Split preview shows the original on '+s.split+'% of the picture. Turn it off to see the upscaling.';
     if(scale?.count){
       $('status').textContent='Scaling in '+scale.count;
       $('info').textContent='Switch to your video or game now.';

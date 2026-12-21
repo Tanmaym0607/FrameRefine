@@ -24,6 +24,15 @@ async function attachOpenPages(){
   }
 }
 chrome.runtime.onInstalled.addListener(()=>attachOpenPages().catch(()=>{}));
+// The installer replaces this folder while the browser keeps the previous
+// extension in memory. Load the new files as soon as the version changes.
+async function updateFromDisk(){
+  try{
+    const disk=await (await fetch(chrome.runtime.getURL('manifest.json'),{cache:'no-store'})).json();
+    if(disk.version && disk.version!==chrome.runtime.getManifest().version)chrome.runtime.reload();
+  }catch{/* The folder is being replaced. Check again later. */}
+}
+setInterval(updateFromDisk,20000);
 async function checkWindow(id){
   const token={};
   checks.set(id,token);

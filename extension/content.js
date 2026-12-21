@@ -351,13 +351,14 @@
     if(css.transform!=='none'){
       const matrix=new DOMMatrix(css.transform);
       matrix.m41=matrix.m42=matrix.m43=0;
-      translated=matrix.isIdentity;
+      // Zoom controls and responsive players scale the element. Its screen
+      // rectangle already includes that. Mirrored pictures stay original.
+      const {m11,m22,m12,m21,m13,m31,m23,m32,m14,m24,m34}=matrix;
+      translated=m11>0 && Math.abs(m11-m22)<.001 && ![m12,m21,m13,m31,m23,m32,m14,m24,m34].some(Boolean);
     }
-    if(fit==='none' || css.objectPosition!=='50% 50%' || !translated) {
-      throw Error('Custom video layout');
-    }
+    if(!translated)throw Error('Custom video layout');
     const fitScale=fit==='cover'?Math.max:Math.min;
-    let scale=fitScale(rect.width/v.videoWidth,rect.height/v.videoHeight);
+    let scale=fit==='none'?rect.width/(v.offsetWidth||rect.width):fitScale(rect.width/v.videoWidth,rect.height/v.videoHeight);
     if(fit==='scale-down')scale=Math.min(1,scale);
     // Fractional zoom can turn a native 2560px picture into a 2561px canvas,
     // blurring fine detail as it gets filtered again by the compositor.
@@ -379,11 +380,22 @@
     s.plane=s.videoSurface?FrameRefineEngine.videoSize(s.ow,s.oh,s.pw,s.ph,settings.upscale!==false):null;
     const width=s.pw/ratio, height=s.ph/ratio;
     const snap=coord=>Math.round(coord*ratio)/ratio;
+    // Honor object-position while the whole picture fits. A cropped picture
+    // needs an uneven clip, so only the centered case is supported there.
+    const place=(value,room)=>{
+      const n=parseFloat(value);
+      const offset=/^-?[\d.]+%$/.test(value)?room*n/100:/^-?[\d.]+px$/.test(value)?n:NaN;
+      if(Math.abs(offset-room/2)<1)return room/2;
+      if(!Number.isFinite(offset) || offset<-1 || offset>room+1)throw Error('Custom video layout');
+      return offset;
+    };
+    const [px,py='50%']=css.objectPosition.split(' ');
+    const offsetX=place(px,rect.width-width),offsetY=place(py,rect.height-height);
     const parent=full?null:c.offsetParent;
     const box=parent?.getBoundingClientRect();
     const rootLayout=parent===document.body && getComputedStyle(parent).position==='static';
-    const x=snap(rect.left+(rect.width-width)/2)+(rootLayout?scrollX:-(box?.left || 0)+(parent?.scrollLeft || 0)-(parent?.clientLeft || 0));
-    const y=snap(rect.top+(rect.height-height)/2)+(rootLayout?scrollY:-(box?.top || 0)+(parent?.scrollTop || 0)-(parent?.clientTop || 0));
+    const x=snap(rect.left+offsetX)+(rootLayout?scrollX:-(box?.left || 0)+(parent?.scrollLeft || 0)-(parent?.clientLeft || 0));
+    const y=snap(rect.top+offsetY)+(rootLayout?scrollY:-(box?.top || 0)+(parent?.scrollTop || 0)-(parent?.clientTop || 0));
     const nativeCaptions=Array.from(v.textTracks).some(t=>t.mode==='showing');
     const clip=nativeCaptions?'32%':v.controls && (v.matches(':hover,:focus-visible')||Date.now()-s.lastMove<2500)?'min(85px, 40%)':'0px';
     // Cover fills the player by cropping the centered picture. Keep the canvas

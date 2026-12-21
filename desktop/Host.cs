@@ -257,7 +257,7 @@ sealed class Coordinator
             "dynamicFps"=>s with { DynamicFps=value.GetInt32() },
             "indicator"=>s with { Indicator=value.GetBoolean() },
             "split"=>s with { Split=value.GetInt32() },
-            "compare"=>s with { Compare=value.GetBoolean() },
+            "compare"=>s with { Compare=value.GetBoolean(), Split=value.GetBoolean() && s.Split is <15 or >85 ? 50 : s.Split },
             _=>s
         });
     }
