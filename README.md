@@ -28,7 +28,7 @@ An update replaces the program's own files. Other files and folders in the insta
 
 ## Architecture: CNN or Transformer
 
-**Playback** and **Image processing** have two menus side by side. **Architecture** switches between the built-in CNN and the transformer. **Model** picks Efficient, Balanced, Max Quality or Aggressive.
+**Playback** and **Image processing** have two menus side by side. **Architecture** switches between the built-in CNN and the transformer. **Model** picks Efficient, Balanced, Quality or Aggressive.
 
 The app contains no transformer weights. They are trained on the user's own PC and read from `%LOCALAPPDATA%\FrameRefine\transformer`. In a video, the transformer runs only when that model is trained and fast enough for the size and frame rate. Otherwise the CNN keeps running, and the Scaling card says why. Videos enhanced by the browser extension always use the CNN. The design is in `docs/transformer.md`.
 
@@ -40,7 +40,7 @@ Press **Shift+Alt+S** to suspend or restore the selected pair of effects. Use **
 
 Frame generation has two types. **Adaptive frame gen** adds as many frames as it takes to reach a target FPS, or the display refresh rate with Auto. **Fixed** multiplies the frame rate of the video by 2× to 6×. Show FPS puts input / output FPS at the upper left. Scaling and Frame generation each have their own Show indicator switch for the badge at the upper right.
 
-Aggressive now includes the former Experimental texture synthesis with reduced strength. It can invent fine patterns. Use Max Quality for more conservative processing.
+Aggressive now includes the former Experimental texture synthesis with reduced strength. It can invent fine patterns. Use Quality for more conservative processing.
 
 Turn on Split preview and drag the divider on browser video, with or without the extension, or use the Original side slider. The desktop Image processing tab runs tiled 2×–4× processing, loads trial model files independently of playback and saves PNGs.
 

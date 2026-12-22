@@ -132,7 +132,7 @@
     const usable=()=>player?.packed?null:plan;
     // The transformer of the chosen mode. Training replaces the files, so read
     // them again after every change of the setting.
-    const titles={efficient:'Efficient',balanced:'Balanced',max:'Max Quality',aggressive:'Aggressive'};
+    const titles={efficient:'Efficient',balanced:'Balanced',max:'Quality',aggressive:'Aggressive'};
     let architecture='',note='',strained=0;
     async function choose(settings){
       const {mode}=settings,wanted=settings.architecture==='transformer' && settings.upscale!==false?mode:'';

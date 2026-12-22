@@ -1,5 +1,5 @@
 globalThis.FrameRefineEngine = class FrameRefineEngine {
-  static modes=['Efficient','Balanced','Max Quality','Aggressive'];
+  static modes=['Efficient','Balanced','Quality','Aggressive'];
   static levels={efficient:0,balanced:1,max:2,aggressive:3,experimental:3,adaptive:3};
   static levelFor(mode,limit){
     return mode==='adaptive'?limit:this.levels[mode];

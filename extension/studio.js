@@ -11,7 +11,7 @@ window.openImageStudio=function(state){
         <label>Architecture<select id="imageArchitecture"><option value="cnn">CNN</option><option value="transformer">Transformer</option></select></label>
         <label>Model<select id="imageModel">
           <option value="efficient">Efficient</option><option value="balanced">Balanced</option>
-          <option value="max">Max Quality</option><option value="aggressive">Aggressive</option>
+          <option value="max">Quality</option><option value="aggressive">Aggressive</option>
         </select></label>
         <button class="info" id="aboutImage" aria-label="About image model">i</button>
         <label>Scale<select id="imageScale"><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option></select></label>
@@ -41,7 +41,7 @@ window.openImageStudio=function(state){
     max:'FSRCNNX 16-channel reconstruction. Still images use spatial detail without temporal blending.',
     aggressive:'16-channel neural ensemble with context-based texture synthesis. At 3× and 4× it also runs a second neural stage. Inferred details can be inaccurate.'};
   const architecture=$('imageArchitecture'),transformer=()=>architecture.value==='transformer';
-  const names={efficient:'Efficient',balanced:'Balanced',max:'Max Quality',aggressive:'Aggressive'};
+  const names={efficient:'Efficient',balanced:'Balanced',max:'Quality',aggressive:'Aggressive'};
   const learned={
     efficient:'Smallest transformer. Stays faithful to the picture.',
     balanced:'Compares every area with its surroundings and with similar patterns further away. Stays faithful to the picture.',

@@ -34,8 +34,8 @@ A group holds two blocks. Every block is attention followed by a gated feed-forw
 |---|---|---|---|
 | Efficient | 32 | 2 | Faithful |
 | Balanced | 48 | 4 | Faithful |
-| Max Quality | 64 | 6 | Faithful |
-| Aggressive | 64 | 6 | Max Quality, trained further to rebuild detail |
+| Quality | 64 | 6 | Faithful |
+| Aggressive | 64 | 6 | Quality, trained further to rebuild detail |
 
 The faithful models learn from the pixel difference and the difference of the frequency spectrum. Aggressive adds a discriminator, which rewards texture that looks real. Its detail is a guess. Faces and small text can come out wrong.
 

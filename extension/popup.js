@@ -11,7 +11,7 @@
   let state,dragging;
   const entries={
     architecture:{cnn:'CNN',transformer:'Transformer'},
-    mode:{off:'Off',efficient:'Efficient',balanced:'Balanced',max:'Max Quality',aggressive:'Aggressive',adaptive:'Adaptive'},
+    mode:{off:'Off',efficient:'Efficient',balanced:'Balanced',max:'Quality',aggressive:'Aggressive',adaptive:'Adaptive'},
     preset:{detail:'Prioritize detail',stability:'Prioritize stability'},
     cadence:{off:'Off',adaptive:'Adaptive frame gen',fixed:'Fixed'},
     multiplier:{2:'2×',3:'3×',4:'4×',5:'5×',6:'6×'},
@@ -28,7 +28,7 @@
       balanced:'An eight-channel neural network restores luminance detail when enlarging a source.',
       max:'16-channel reconstruction with a choice of texture detail or temporal stability.',
       aggressive:'Combines neural predictions, corrects luminance and synthesizes fine texture using nearby patterns. Detail can be invented, particularly around text.',
-      adaptive:'Automatically switches between Efficient, Balanced, Max Quality and Aggressive according to GPU time. Fixed presets stay locked.'
+      adaptive:'Automatically switches between Efficient, Balanced, Quality and Aggressive according to GPU time. Fixed presets stay locked.'
     },
     cadence:{
       off:'Play at the original frame rate. Scaling can stay on.',
