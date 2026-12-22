@@ -8,6 +8,10 @@ For unattended installation with a quiet tray launch at sign-in, run `FrameRefin
 
 FrameRefine finds playing videos in the foreground Chrome, Edge, Brave, Opera, Vivaldi or Firefox window by itself, in normal and fullscreen windows. It watches which part of the window keeps changing, snaps to the edges of the picture and draws the enhanced picture over it. Frames stay in memory. Turn off **Enhance players and browsers without the extension** to stop this.
 
+FrameRefine keeps playback smooth on its own here. When the graphics card cannot keep up, it drops extra passes first and then uses a lighter preset. The badge shows the preset in use.
+
+Press **Shift+Alt+S** in any browser window to scale the video in it at once, and again to stop. A short message confirms it.
+
 The extension still gives the best picture. It receives the original frames, while screen capture only sees the video after the browser enlarged it. When the extension reports a video, capture steps aside. Protected video appears black to screen capture and stays untouched. Detection needs movement, so a still scene can take a moment to start. The picture stays while the FrameRefine window is open, so setting changes are visible right away. If nothing appears, `browser-status.json` in `%LOCALAPPDATA%\FrameRefine` says whether a video was found and which program covers it.
 
 ## Playback controls

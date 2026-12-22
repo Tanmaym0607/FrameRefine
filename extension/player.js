@@ -20,11 +20,14 @@
     let levelCap=3,effort=2,lastReport=0,prevCount=0,good=0,selected;
     let waiting,current,arrived=0,drawn='',shape,split;
     // Browser capture shares the GPU with the page. When a preset cannot keep
-    // up, give up work in this order instead of dropping frames.
-    const steps=[[2,1],[0,1],[-1,1],[-1,1.25],[-1,1.5],[-1,2],[-1,2.5]];
+    // up, give up work in this order instead of dropping frames: extra passes,
+    // a slightly smaller working size, then a lighter preset. The badge shows
+    // the preset in use. Shrinking further would lose more than it restores.
+    const steps=[[2,1,3],[0,1,3],[-1,1,3],[-1,1.25,3],[-1,1.5,3],[-1,1.25,1],[-1,1.5,1],[-1,1.25,0],[-1,1.5,0]];
+    const levelNow=mode=>Math.min(FrameRefineEngine.levelFor(mode,levelCap),browser?steps[load][2]:3);
     let load=0,easy=0,floor=0,loadKey='';
     function remember(level){
-      const key='load/'+level+'/'+Math.round(width*height/4e5);
+      const key='work/'+level+'/'+Math.round(width*height/4e5);
       if(key===loadKey)return;
       loadKey=key;easy=floor=0;
       try{load=Math.min(steps.length-1,Math.max(0,+localStorage.getItem(key)||0));}catch{load=0;}
@@ -55,7 +58,7 @@
     // ready or a setting changes, without generated frames.
     setInterval(()=>{
       if(!player || !current || engine.busy || performance.now()-arrived<350)return;
-      const level=FrameRefineEngine.levelFor(current.mode,levelCap);
+      const level=levelNow(current.mode);
       const key=[engine.networks[level===1?8:16]?.status,engine.refiner?.hash,current.mode,current.preset,current.upscale,current.compare,current.indicator,current.fgIndicator,current.frames,grid].join('/');
       if(drawn===key)return;
       drawn=key;
@@ -84,7 +87,7 @@
       if(browser)remember(settings.upscale===false?'fg':wanted);
       settings.lsfgActive=event.data.lsfgActive;
       current=settings;arrived=performance.now();drawn='';
-      const shrink=settings.upscale===false?1:factor*(browser?steps[load][1]:1);
+      const shrink=settings.upscale===false?1:Math.min(3,factor*(browser?steps[load][1]:1));
       const nextGrid=[half,shrink].join('/');
       if(grid!==nextGrid){
         grid=nextGrid;
@@ -108,7 +111,11 @@
       }
       const delta=(timestamp-last)/1000;
       if(delta>3 && delta<145)interval=.85*interval+.15*delta;
-      else engine.resetHistory();
+      else{
+        engine.resetHistory();
+        // A pause is not a slow second. Short holds keep the counter running.
+        if(!(delta<1200)){rates=null;lastReport=0;prevCount=engine.submitted||0;prevExtra=engine.extra||0;}
+      }
       last=timestamp;
       received++;
       // Keep a frame that arrives early. A paused video sends no other one.
@@ -119,7 +126,7 @@
       waiting=null;
       const start=performance.now();
       if(!lastReport)lastReport=start;
-      const level=FrameRefineEngine.levelFor(settings.mode,levelCap);
+      const level=levelNow(settings.mode);
       const rate=FrameRefineEngine.rateFor(settings,hz,interval);
       try {
         engine.device.queue.writeTexture({texture},memory,{bytesPerRow:uploadW*(hdr?8:4)},
