@@ -16,7 +16,7 @@ static class LocateTest
         string result="PASS";
         try {
             Vortice.Direct3D11.D3D11.D3D11CreateDevice(null,DriverType.Warp,Vortice.Direct3D11.DeviceCreationFlags.BgraSupport,
-                new[]{FeatureLevel.Level_11_0},out var device,out var context).CheckError();
+                new[]{FeatureLevel.Level_11_0},out Vortice.Direct3D11.ID3D11Device device,out Vortice.Direct3D11.ID3D11DeviceContext context).CheckError();
             using(device)using(context)using(new HdrPacker(device,context,2560,1440)){}
         }catch(Exception e){result=e.ToString();}
         File.WriteAllText(output,result);
