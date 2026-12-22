@@ -19,7 +19,8 @@ sealed class HdrPacker:IDisposable
         Texture2D<float4> source:register(t0);
         float4 vertex(uint i:SV_VertexID):SV_Position
         {
-            return float4(i==1?3.0:-1.0,i==2?3.0:-1.0,0.0,1.0);
+            // Clockwise. The default state skips triangles that face away.
+            return float4(i==2?3.0:-1.0,i==1?3.0:-1.0,0.0,1.0);
         }
         float4 pixel(float4 pos:SV_Position):SV_Target
         {

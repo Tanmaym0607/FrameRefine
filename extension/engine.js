@@ -625,8 +625,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.strain=share>1?(this.strain||0)+1:Math.max(0,(this.strain||0)-.25);
     if(share>.75)this.calm=now;
     if(this.strain>=5 && now-(this.changed||0)>700){
-      // Going back up failed. Wait longer before the next attempt.
-      if(this.raised && now-this.raised<4000)this.patience=Math.min(24000,(this.patience||1500)*2);
+      // Going back up failed. Wait longer before the next attempt. The first
+      // seconds do not count: the page and other programs still load then.
+      if(now-this.settled>10000 && this.raised && now-this.raised<4000)this.patience=Math.min(24000,(this.patience||1500)*2);
       if(this.relief<3)this.relief+=this.fgOnly || this.relief?1:2;
       this.strain=0;this.changed=this.calm=now;this.raised=0;
     }else if(this.relief>0 && now-Math.max(this.changed||0,this.calm||0)>(this.patience||1500)){
