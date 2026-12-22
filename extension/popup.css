@@ -52,28 +52,28 @@ small,.note,.links,summary{font-size:12.5px;color:#c0bdc7;font-weight:400}
 .status b.on::before{background:#7ddbb4;box-shadow:0 0 11px #7ddbb477}
 #info{color:#d3d0da;text-align:right;font-size:13px;white-space:pre-line}
 .row>button{font-size:13px;padding:6px 12px}
-#progress{height:5px;border-radius:5px;background:#ffffff14;margin-top:10px;overflow:hidden}
-#progress i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+#updateProgress{height:5px;border-radius:5px;background:#ffffff14;margin-top:10px;overflow:hidden}
+#updateProgress i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
 #update{font-size:13px;padding:6px 12px;border:1px solid var(--accent);border-radius:7px;color:#ddd8ff}
 .links{justify-content:space-between;margin-top:10px;flex-wrap:wrap}
 .links button{color:#ccc5ff;background:none;padding:4px}
 details{margin-top:9px}summary{cursor:pointer}
 .primary{background:#b6adff;color:#19162b}.primary:hover{background:#d0caff}
-#studio .toolbar{display:flex;gap:12px;align-items:end;flex-wrap:wrap}
-#studio .toolbar label{display:grid;gap:5px;font-size:13px;flex:1}
-#studio .toolbar label select{font-size:14px}
-body:has(#studio:not([hidden])){max-width:none}
-#viewport{position:relative;overflow:auto;margin:15px 0;background:#101113;display:grid;height:max(265px,100vh - 335px);border:1px solid var(--line);border-radius:9px}
-#picture{display:block;margin:auto;touch-action:none;cursor:ew-resize;max-width:100%;max-height:100%;min-width:0;min-height:0;object-fit:contain}
-#picture.actual{max-width:none;max-height:none}
-#empty{place-self:center;text-align:center;color:#d2cddd;padding:22px}
-#empty h2{margin-bottom:8px}
-#viewport.drag{outline:2px dashed var(--accent)}
-#studio progress{width:100%;accent-color:var(--accent)}
-#studio .actions{flex-wrap:wrap}
-#studio .actions input{flex:1}
-#studio .actions button{margin-left:auto}
-#studio .topline{justify-content:space-between;margin:0 0 14px}
+:is(#studio,#experimental) .toolbar{display:flex;gap:12px;align-items:end;flex-wrap:wrap}
+:is(#studio,#experimental) .toolbar label{display:grid;gap:5px;font-size:13px;flex:1}
+:is(#studio,#experimental) .toolbar label select{font-size:14px}
+body:has(:is(#studio,#experimental):not([hidden])){max-width:none}
+.viewport{position:relative;overflow:auto;margin:15px 0;background:#101113;display:grid;height:max(265px,100vh - 335px);border:1px solid var(--line);border-radius:9px}
+.picture{display:block;margin:auto;touch-action:none;cursor:ew-resize;max-width:100%;max-height:100%;min-width:0;min-height:0;object-fit:contain}
+.picture.actual{max-width:none;max-height:none}
+.empty{place-self:center;text-align:center;color:#d2cddd;padding:22px}
+.empty h2{margin-bottom:8px}
+.viewport.drag{outline:2px dashed var(--accent)}
+:is(#studio,#experimental) progress{width:100%;accent-color:var(--accent)}
+:is(#studio,#experimental) .actions{flex-wrap:wrap}
+:is(#studio,#experimental) .actions input{flex:1}
+:is(#studio,#experimental) .actions button{margin-left:auto}
+:is(#studio,#experimental) .topline{justify-content:space-between;margin:0 0 14px}
 .popup{width:392px;padding:14px}
 .popup nav{gap:12px}.popup nav button{font-size:13px}
 .popup .status{display:block}.popup #info{text-align:left;margin-top:5px}

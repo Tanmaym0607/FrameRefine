@@ -26,6 +26,10 @@ With **Update automatically** on, FrameRefine asks GitHub every 30 minutes wheth
 
 An update replaces the program's own files. Other files and folders in the install folder stay. The replaced files are kept in `%LOCALAPPDATA%\FrameRefine\updates\previous`, and `update.log` next to it records each update. If anything fails, the old files go back. The installer is not signed, so an update is as trustworthy as the GitHub account that publishes it.
 
+## Experimental image transformer
+
+The **Experimental** tab upscales still images with a new transformer model. **Architecture** switches between Transformer and CNN, **Model** between Efficient, Balanced, Max Quality and Aggressive. The CNN choice runs the presets of the Image processing tab for comparison. Aggressive rebuilds missing detail as a plausible guess, so faces and small text can come out wrong. FrameRefine ships without trained transformers. A model appears once its file is in `%LOCALAPPDATA%\FrameRefine\transformer`. See [the design](docs/transformer.md).
+
 ## Playback controls
 
 Press **Scale** in the desktop window or the extension popup, then switch to your video or game. After five seconds FrameRefine scales the window in front. Press **Unscale** to stop, or the button again during the countdown to cancel. **Ctrl+Alt+F8** does the same at once. Unscale and **Shift+Alt+S** share one pause state. Browser videos and supported players are still picked up automatically while FrameRefine is not paused. Other windows are captured whole until they lose focus.

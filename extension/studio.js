@@ -23,9 +23,9 @@ window.openImageStudio=function(state){
         <input type="file" hidden id="weightFile" accept=".json">
       </div>
       <progress id="progress" hidden></progress>
-      <div id="viewport">
-        <div id="empty"><h2>Drop an image here</h2><p class="note">Compare the original and the processed image at the same scale.</p></div>
-        <canvas tabindex="0" hidden id="picture" aria-label="Comparison preview"></canvas>
+      <div id="viewport" class="viewport">
+        <div id="empty" class="empty"><h2>Drop an image here</h2><p class="note">Compare the original and the processed image at the same scale.</p></div>
+        <canvas tabindex="0" hidden id="picture" class="picture" aria-label="Comparison preview"></canvas>
       </div>
       <div class="actions"><small>Original</small>
         <input aria-label="Comparison divider" type="range" min="0" max="100" value="50" id="wipe" disabled>

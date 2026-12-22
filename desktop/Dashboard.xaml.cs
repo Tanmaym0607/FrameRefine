@@ -71,6 +71,10 @@ public partial class Dashboard: Window
             core.Settings.AreHostObjectsAllowed=false;
             core.Settings.IsZoomControlEnabled=false;
             core.SetVirtualHostNameToFolderMapping(Domain,Path.Combine(Base,"extension"),CoreWebView2HostResourceAccessKind.Deny);
+            // Trained transformers. The page only reads them.
+            string models=Path.Combine(Bridge.Folder,"transformer");
+            Directory.CreateDirectory(models);
+            core.SetVirtualHostNameToFolderMapping("models.framerefine.local",models,CoreWebView2HostResourceAccessKind.Allow);
             core.NavigationStarting+=(_,e)=>{e.Cancel=e.Uri!=Page;ready=false;};
             core.NewWindowRequested+=(_,e)=>e.Handled=true;
             core.DownloadStarting+=(_,e)=>{
