@@ -167,7 +167,8 @@ sealed unsafe class VideoLocator
             var box=Rectangle.FromLTRB(left*Block,top*Block,right*Block,bottom*Block);
             double fill=count/(double)((right-left)*(bottom-top));
             if(box.Width<240 || box.Height<136 || fill<(playing?.1:.3))continue;
-            if(!playing && (double)box.Width*box.Height<.12*width*height)continue;
+            // Hover previews and moving thumbnails are not the player.
+            if((double)box.Width*box.Height<(playing?.05:.12)*width*height)continue;
             if((long)box.Width*box.Height>(long)best.Width*best.Height)best=box;
         }
         if(best.IsEmpty)return null;
@@ -225,7 +226,9 @@ sealed unsafe class VideoLocator
             tops=rows.FindAll(r=>Plain(r,r.Line-3));
             bottoms=rows.FindAll(r=>Plain(r,r.Line+3));
         }
-        Rectangle best=default;
+        // Keep the largest outline. One with an empty line through it only
+        // counts when there is no other. It may join the player and the page.
+        Rectangle best=default,joined=default;
         foreach(var top in tops)foreach(var bottom in bottoms){
             int h=bottom.Line-top.Line;
             if(h<170)continue;
@@ -250,19 +253,23 @@ sealed unsafe class VideoLocator
             // With movement to go by, only the common shapes. Lines inside a
             // picture could match the rare ones.
             if(!Array.Exists(active!=null?Common:Shapes,s=>Math.Abs(shape/s-1)<.012))continue;
-            if((long)(r-l)*h>(long)best.Width*best.Height)best=Rectangle.FromLTRB(l,top.Line,r,bottom.Line);
+            var next=Rectangle.FromLTRB(l,top.Line,r,bottom.Line);
+            if((long)(r-l)*h<=(long)best.Width*best.Height)continue;
+            if(!Gutter(next))best=next;
+            else if((long)(r-l)*h>(long)joined.Width*joined.Height)joined=next;
         }
+        if(best.IsEmpty)best=joined;
         if(best.IsEmpty)return null;
         return Rectangle.FromLTRB(best.Left+(best.Left&1),best.Top+(best.Top&1),best.Right&~1,best.Bottom&~1);
     }
-    // An empty column through the middle separates two pictures.
-    bool Gutter(Rectangle r)
+    // An empty column or row through the middle separates two things.
+    // A page can shade it softly, so look for lines without any detail.
+    bool Gutter(Rectangle r)=>Gutter(0,r.Left,r.Right,r.Top,r.Bottom) || Gutter(1,r.Top,r.Bottom,r.Left,r.Right);
+    bool Gutter(int side,int first,int last,int from,int to)
     {
         bool before=false;int run=0;
-        for(int x=r.Left+8;x<r.Right-8;x+=3){
-            int low=255,high=0;
-            for(int y=r.Top+6;y<r.Bottom-6 && high-low<=2;y+=7){int v=Luma(x,y);low=Math.Min(low,v);high=Math.Max(high,v);}
-            if(high-low<=2)run+=3;
+        for(int line=first+8;line<last-8;line+=3){
+            if(Flat(side,line,from+6,to-6))run+=3;
             else{if(before && run>=9)return true;run=0;before=true;}
         }
         return false;
