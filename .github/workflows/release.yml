@@ -55,6 +55,28 @@ jobs:
           $check=Join-Path $env:RUNNER_TEMP 'installer-check'
           $process=Start-Process dist/FrameRefine-Setup.exe -ArgumentList '--extract',$check -Wait -PassThru
           if($process.ExitCode -or -not (Test-Path "$check/FrameRefine.exe")){throw 'The installer package is incomplete'}
+      - name: Install and update on Windows
+        if: steps.version.outputs.exists == 'false'
+        run: |
+          $ErrorActionPreference='Stop'
+          $setup=(Resolve-Path dist/FrameRefine-Setup.exe).Path
+          $root="$env:LOCALAPPDATA/Programs/FrameRefine"
+          $first=Start-Process $setup -ArgumentList '--install','--preserve-startup' -Wait -PassThru
+          if($first.ExitCode){throw 'The first installation failed'}
+          # An older copy with files of the user's own next to the program.
+          Set-Content "$root/extension/popup.js" 'old'
+          New-Item -ItemType Directory "$root/backup-test" | Out-Null
+          Set-Content "$root/backup-test/keep.txt" 'keep'
+          Start-Process "$root/FrameRefine.exe" -ArgumentList '--tray'
+          Start-Sleep 6
+          $update=Start-Process $setup -ArgumentList '--update' -Wait -PassThru
+          Get-Content "$env:LOCALAPPDATA/FrameRefine/update.log"
+          if($update.ExitCode){throw 'The update failed'}
+          if((Get-FileHash "$root/extension/popup.js").Hash -ne (Get-FileHash extension/popup.js).Hash){throw 'The update did not replace the program files'}
+          if((Get-Content "$root/backup-test/keep.txt") -ne 'keep'){throw 'The update removed a folder it does not own'}
+          Start-Sleep 5
+          if(-not (Get-Process FrameRefine -ErrorAction SilentlyContinue)){throw 'FrameRefine did not start again'}
+          Get-Process FrameRefine | Stop-Process -Force
       - name: Publish release
         if: steps.version.outputs.exists == 'false'
         run: |

@@ -51,38 +51,48 @@
   document.body.innerHTML=
     '<nav><button id="upscalingTab" aria-selected="true">'+(desktop?'Playback':'Upscaling')+'</button>'+
     '<button id="generationTab" aria-selected="false">'+(desktop?'Image processing':'Frame generation')+'</button>'+
+    '<button id="settingsTab" aria-selected="false">Settings</button>'+
     '<span class="end"><kbd>Shift + Alt + S</kbd><button id="togglePair">Pause</button>'+(desktop?'<button id="update" hidden>Restart to update</button>'+scaleButton:'')+'</span></nav>'+
     '<main id="video" data-tab="quality"><div class="status"><b id="status">Connecting…</b><span id="info"></span><button id="resume" hidden>Start FrameRefine</button>'+(desktop?'':scaleButton)+'</div>'+
     '<section class="grid" id="settings"><div class="stack generation"><article>'+
     head('Frame generation','toggleFG','Ctrl+Shift+F')+select('fgEngine','Type')+select('cadence','Mode')+
     select('multiplier','Multiplier')+row('dynamicFps','Target FPS','<input type="number" placeholder="Auto" id="dynamicFps" min="1" max="1000" step="1"><button id="autoCap">Auto</button>')+
-    slider('flowScale','Flow scale',25,100,5)+check('fgIndicator','Show indicator')+'<p class="note" id="generationInfo"></p></article>'+
-    '<article id="nativeCards">'+head('Capture & rendering')+select('captureApi','Capture API')+select('latency','Max latency')+
-    check('lsHdr','HDR support')+'<p class="note">Default sync · Queue target 1 · G-Sync support</p></article></div>'+
+    slider('flowScale','Flow scale',25,100,5)+check('fgIndicator','Show indicator')+'<p class="note" id="generationInfo"></p></article></div>'+
     '<div class="stack quality"><article>'+head('Scaling','toggleUpscale','Ctrl+Shift+X')+
     select('mode','Type')+select('preset','Priority')+check('compare','Split preview')+slider('split','Original side',1,99,1)+check('indicator','Show indicator')+
-    '<p id="qualityNote" class="note"></p></article>'+
-    '<article>'+head('Playback')+select('power','Power')+check('showFps','Show FPS (input / output)')+
-    (desktop?check('players','Enhance players and browsers without the extension')+check('startup','Open on Windows startup'):check('hdrPriority','RTX Video HDR compatibility'))+
+    '<p id="qualityNote" class="note"></p></article></div></section></main>'+
+    '<main id="options" hidden><section class="grid" id="optionCards"><div class="stack">'+
+    '<article>'+head('General')+select('power','Power')+check('showFps','Show FPS (input / output)')+
+    (desktop?check('startup','Open on Windows startup'):'')+'</article>'+
+    (desktop?'<article>'+head('Updates')+check('autoUpdate','Update automatically')+
+    '<div class="row"><span class="caption" id="version"></span><button id="checkUpdate">Check now</button></div>'+
+    '<div id="progress" hidden><i></i></div><p class="note" id="updateNote" role="status"></p></article>':'')+'</div>'+
+    '<div class="stack"><article>'+head('Video sources')+
+    (desktop?check('players','Enhance players and browsers without the extension'):check('hdrPriority','RTX Video HDR compatibility'))+
     check('nativeHdr','Upscale native HDR in fullscreen')+check('originalSdr','Original video on HDR displays')+
-    '<p id="hdrNote" class="note"></p></article></div></section>'+
+    '<p id="hdrNote" class="note"></p></article>'+
+    '<article id="nativeCards">'+head('LSFG capture')+select('captureApi','Capture API')+select('latency','Max latency')+
+    check('lsHdr','HDR support')+'<p class="note">For LSFG 4.0 with local players. Default sync, queue target 1, G-Sync support.</p></article></div></section>'+
     '<div class="links"><span id="connection"></span>'+(desktop?'<button id="folder">Open extension folder ↗</button>':'')+'</div>'+
     (desktop?'<details><summary>Playback details & shortcuts</summary><p class="note" id="gpu"></p><p class="note" id="shortcuts"></p></details>':'')+
     '</main><main id="studio" hidden></main>';
   const show=(id,on)=>$(id).hidden=!on;
-  function tab(second){
-    $('upscalingTab').setAttribute('aria-selected',!second);
-    $('generationTab').setAttribute('aria-selected',second);
+  // 0: playback, 1: image processing or frame generation, 2: settings
+  function tab(index){
+    ['upscalingTab','generationTab','settingsTab'].forEach((id,i)=>$(id).setAttribute('aria-selected',i===index));
+    const studio=desktop && index===1;
+    show('video',index!==2 && !studio);show('options',index===2);show('studio',studio);
     if(desktop){
-      show('video',!second);show('studio',second);show('togglePair',!second);show('scale',!second&&!!state?.scale);
-      document.querySelector('kbd').hidden=second;
-      if(second)window.openImageStudio(state);
-    }else $('video').dataset.tab=second?'generation':'quality';
+      show('togglePair',!studio);show('scale',!studio&&!!state?.scale);
+      document.querySelector('kbd').hidden=studio;
+      if(studio)window.openImageStudio(state);
+    }else if(index!==2)$('video').dataset.tab=index?'generation':'quality';
   }
-  $('upscalingTab').onclick=()=>tab(false);
-  $('generationTab').onclick=()=>tab(true);
+  $('upscalingTab').onclick=()=>tab(0);
+  $('generationTab').onclick=()=>tab(1);
+  $('settingsTab').onclick=()=>tab(2);
   $('scale').onclick=()=>post('scale');
-  if(desktop)$('update').onclick=()=>post('update');
+  if(desktop){$('update').onclick=()=>post('update');$('checkUpdate').onclick=()=>post('checkUpdate');}
   for(const key of ['toggleFG','toggleUpscale','togglePair','folder'])if($(key))$(key).onclick=()=>post(key);
   $('resume').onclick=async()=>{
     try{
@@ -100,7 +110,7 @@
     button.setAttribute('aria-expanded',!help.hidden);
   };
   $('autoCap').onclick=()=>change('dynamicFps',0);
-  for(const el of document.querySelectorAll('#settings select,#settings input')){
+  for(const el of document.querySelectorAll('#settings select,#settings input,#options select,#options input')){
     const id=el.id;
     if(el.type==='range'){
       el.onpointerdown=()=>dragging=id;
@@ -134,7 +144,7 @@
   function render(data){
     state=data;
     const s=data?.settings,m=data?.stats;
-    show('settings',!!s);show('resume',!s&&!desktop);
+    show('settings',!!s);show('optionCards',!!s);show('resume',!s&&!desktop);
     // The desktop app owns the countdown, so it keeps running if this closes.
     const scale=s&&data.scale;
     show('scale',!!scale && (!desktop || $('studio').hidden));
@@ -164,10 +174,9 @@
     $('togglePair').textContent=s.suspended?'Resume':'Pause';
     show('presetRow',s.upscale && s.mode==='max');
     show('splitRow',s.upscale && s.compare);
-    $('compare').disabled=!s.upscale;
     show('cadenceRow',fg);show('multiplierRow',fg && s.frames>1);
     show('dynamicFpsRow',s.frames===0);show('flowScaleRow',fg && external);
-    show('nativeCards',fg && external);
+    show('nativeCards',desktop || external);
     for(const key of Object.keys(descriptions))if($(key+'Row').hidden){$(key+'Help').hidden=true;document.querySelector('[data-info="'+key+'"]').setAttribute('aria-expanded',false);}
     $('generationInfo').textContent=!fg?'Original frame rate':external?data.lsfgStatus||'Use a focused fullscreen video.':m?.interpolating?'Generating intermediate frames':'Built-in motion interpolation';
     $('qualityNote').textContent=s.compare&&s.upscale?s.split+'% of the picture is the original, '+(100-s.split)+'% is enhanced. Turn off Split preview to enhance everything.':descriptions.mode[fields.mode];
@@ -186,6 +195,12 @@
     $('connection').textContent=(data.online?'Plugged in':'On battery')+'   ·   '+(desktop?(data.connections?'Browser connected':'Desktop ready'):'Shift + Alt + S toggles both effects');
     if(desktop){
       show('update',!!data.updateReady);
+      const u=data.update||{};
+      $('version').textContent='Version '+(u.current||'');
+      $('checkUpdate').disabled=u.state==='checking'||u.state==='downloading';
+      show('progress',u.state==='downloading');
+      $('progress').firstChild.style.width=(u.percent||0)+'%';
+      $('updateNote').textContent=u.text || (s.autoUpdate?'New versions from GitHub install on their own when no video is playing.':'New versions are not installed on their own.');
       $('gpu').textContent=[m?.model,m?.adapter,m?.ms?m.ms+' ms':'',m?.viewport?'Player '+m.viewport:'',data.gpu].filter(Boolean).join(' · ');
       $('shortcuts').textContent=data.captureHint;
     }

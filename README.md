@@ -14,6 +14,14 @@ Press **Shift+Alt+S** in any browser window to scale the video in it at once, an
 
 The browser has already enlarged the video when FrameRefine captures it. FrameRefine works out the original size, such as 640 × 360, computes the original frame back and gives that to the model. Buttons and subtitles stay as they are. The status line shows the size it found. The extension receives the original frames directly, which also works when a driver enlarges the video in its own way. When the extension reports a video, capture steps aside. Protected video appears black to screen capture and stays untouched. Detection needs movement, so a still scene can take a moment to start. The picture stays while the FrameRefine window is open, so setting changes are visible right away. If nothing appears, `browser-status.json` in `%LOCALAPPDATA%\FrameRefine` says whether a video was found and which program covers it.
 
+## Settings and updates
+
+The **Settings** tab holds power, FPS display, startup, video sources, LSFG capture and updates.
+
+With **Update automatically** on, FrameRefine asks GitHub every 30 minutes whether a newer release exists, downloads the installer in the background and checks it against the SHA-256 digest that GitHub lists. It installs after a minute without a playing video, a fullscreen app or an open FrameRefine window, then starts again in the tray. Browsers load the new extension files on their own. Previews count as releases. **Check now** works with automatic updates off as well. FrameRefine contacts only GitHub, and only for this.
+
+An update replaces the program's own files. Other files and folders in the install folder stay. The replaced files are kept in `%LOCALAPPDATA%\FrameRefine\updates\previous`, and `update.log` next to it records each update. If anything fails, the old files go back. The installer is not signed, so an update is as trustworthy as the GitHub account that publishes it.
+
 ## Playback controls
 
 Press **Scale** in the desktop window or the extension popup, then switch to your video or game. After five seconds FrameRefine scales the window in front. Press **Unscale** to stop, or the button again during the countdown to cancel. **Ctrl+Alt+F8** does the same at once. Unscale and **Shift+Alt+S** share one pause state. Browser videos and supported players are still picked up automatically while FrameRefine is not paused. Other windows are captured whole until they lose focus.

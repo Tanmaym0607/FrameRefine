@@ -23,6 +23,8 @@ public partial class Dashboard: Window
     bool ready;
     string gpu="—",last="";
     internal string? PreviewFile;
+    internal Updater? Updates;
+    internal void Track(Updater updater){Updates=updater;updater.Changed+=Refresh;}
     internal Dashboard(Coordinator coordinator)
     {
         InitializeComponent();
@@ -106,7 +108,9 @@ public partial class Dashboard: Window
                 case "scale":owner.PressScale();break;
                 case "update":
                     if(UpdateReady)Process.Start(new ProcessStartInfo(UpdateFile){UseShellExecute=true,WindowStyle=ProcessWindowStyle.Minimized});
+                    else Updates?.Install();
                     break;
+                case "checkUpdate":if(Updates!=null)await Updates.Check(true);break;
                 case "togglePair":owner.TogglePair();break;
                 case "toggleFG":owner.Toggle(true);break;
                 case "toggleUpscale":owner.Toggle(false);break;
@@ -126,7 +130,7 @@ public partial class Dashboard: Window
         if(!ready || !IsVisible || view?.CoreWebView2==null)return;
         string data=JsonSerializer.Serialize(new{owner.Settings,owner.Online,owner.Enabled,owner.PowerAllowed,
             stats=owner.Current,owner.LsfgActive,owner.LsfgStatus,owner.CaptureHint,owner.Error,
-            startup=File.Exists(StartupPath),owner.Connections,owner.Scale,UpdateReady,gpu,residual=owner.Model},Bridge.Json);
+            startup=File.Exists(StartupPath),owner.Connections,owner.Scale,updateReady=UpdateReady || Updates?.State.State=="ready",update=Updates?.State,gpu,residual=owner.Model},Bridge.Json);
         if(last==data)return;
         view.CoreWebView2.PostWebMessageAsJson(data);
         last=data;

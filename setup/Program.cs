@@ -35,6 +35,7 @@ static class Program
                 Install(args[1]=="--startup" || File.Exists(Startup));
                 return 0;
             }
+            if(args.Length>0 && args[0]=="--update")return Update(Array.IndexOf(args,"--window")>0);
             if(args.Length!=0)return 2;
             var choice=MessageBox.Show("Install FrameRefine AI Upscaler for your Windows account?\n\n"+Root+
                 "\n\nSetup adds a Start menu shortcut and connects Brave, Chrome, Edge and Chromium to the desktop app. Enable the extension in each browser.",
@@ -64,6 +65,55 @@ static class Program
         ZipFile.ExtractToDirectory(zip,path);
         if(!File.Exists(Path.Combine(path,"FrameRefine.exe")) || !File.Exists(Path.Combine(path,"extension","manifest.json")))
             throw new InvalidDataException("The package is incomplete.");
+    }
+    // Started by the app after it downloaded a new version. Replaces the program
+    // files, keeps everything else in the folder and opens the app again.
+    static int Update(bool window)
+    {
+        string data=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),Name);
+        string updates=Path.Combine(data,"updates"),paused=Path.Combine(data,"paused");
+        string stage=Path.Combine(updates,"stage-"+Guid.NewGuid().ToString("N"));
+        void Log(string text)=>File.AppendAllText(Path.Combine(data,"update.log"),DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ")+text+Environment.NewLine);
+        Directory.CreateDirectory(updates);
+        Environment.CurrentDirectory=updates;
+        try {
+            if(!File.Exists(Launch) || !File.Exists(Manifest) || File.GetAttributes(Root).HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException("FrameRefine is not installed in "+Root);
+            // The marker stops the browser extension from opening the app meanwhile.
+            File.WriteAllText(paused,"Updating.");
+            Extract(stage);
+            for(int attempt=1;;attempt++){
+                Stop();
+                try {
+                    int count=InPlace.Apply(stage,Root,Path.Combine(updates,"previous"));
+                    Log("Installed "+typeof(Program).Assembly.GetName().Version?.ToString(3)+", "+count+" files");
+                    break;
+                }catch(Exception e) when(attempt<6 && (e is IOException or UnauthorizedAccessException)){
+                    Log("Waiting: "+e.Message);
+                    System.Threading.Thread.Sleep(2000);
+                }
+            }
+            return 0;
+        }catch(Exception e){Log("Failed: "+e.Message);return 1;}
+        finally{
+            try{File.Delete(paused);if(Directory.Exists(stage))Directory.Delete(stage,true);}catch(IOException){}catch(UnauthorizedAccessException){}
+            if(File.Exists(Launch))Process.Start(new ProcessStartInfo(Launch,window?"":"--tray"){UseShellExecute=false,WorkingDirectory=Root});
+        }
+    }
+    static void Stop()
+    {
+        var until=DateTime.UtcNow.AddSeconds(12);
+        while(true){
+            var left=Array.FindAll(Process.GetProcessesByName("FrameRefine"),p=>{
+                try{return string.Equals(p.MainModule?.FileName,Launch,StringComparison.OrdinalIgnoreCase);}
+                catch(Exception e) when(e is System.ComponentModel.Win32Exception or InvalidOperationException){return false;}
+            });
+            if(left.Length==0)return;
+            if(DateTime.UtcNow>until)foreach(var p in left)
+                try{p.Kill();p.WaitForExit(3000);}catch(Exception e) when(e is System.ComponentModel.Win32Exception or InvalidOperationException){}
+            if(DateTime.UtcNow>until.AddSeconds(8))return;
+            System.Threading.Thread.Sleep(250);
+        }
     }
     static void EnsureStopped()
     {

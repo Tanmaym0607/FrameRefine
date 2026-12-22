@@ -110,6 +110,7 @@ record PlayerTarget(IntPtr Handle,string Name,Rectangle Video,Rectangle Frame,bo
         GetWindowThreadProcessId(GetForegroundWindow(),out int pid);
         return pid==Environment.ProcessId;
     }
+    public static bool DesktopInFront()=>ClassName(GetForegroundWindow()) is "Progman" or "WorkerW";
     public static bool ShellInFront()
     {
         var h=GetForegroundWindow();

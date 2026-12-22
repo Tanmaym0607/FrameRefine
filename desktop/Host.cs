@@ -17,7 +17,7 @@ record Options(string Mode="balanced", string Preset="detail", string Power="ac"
     bool Indicator=true, bool Players=true, int DynamicFps=0, bool Upscale=true, int LastFrames=0,
     string FgEngine="builtin", int FlowScale=100, bool OriginalSdr=false, bool DrawFps=false,
     bool LsHdr=true,int CaptureApi=1,int Latency=3,bool Suspended=false,int Split=50,bool NativeHdr=true,
-    bool ShowFps=true,bool FgIndicator=true)
+    bool ShowFps=true,bool FgIndicator=true,bool AutoUpdate=true)
 {
     public bool Valid => Split is >=1 and <=99 && Mode is "efficient" or "balanced" or "max" or "aggressive" or "adaptive" or "experimental" &&
         FgEngine is "builtin" or "lsfg" && FlowScale is >=25 and <=100 && CaptureApi is 0 or 1 && Latency is >=1 and <=3 &&
@@ -271,6 +271,7 @@ sealed class Coordinator
             "dynamicFps"=>s with { DynamicFps=value.GetInt32() },
             "indicator"=>s with { Indicator=value.GetBoolean() },
             "fgIndicator"=>s with { FgIndicator=value.GetBoolean() },
+            "autoUpdate"=>s with { AutoUpdate=value.GetBoolean() },
             "showFps"=>s with { ShowFps=value.GetBoolean() },
             "split"=>s with { Split=value.GetInt32() },
             "compare"=>s with { Compare=value.GetBoolean(), Split=value.GetBoolean() && s.Split is <15 or >85 ? 50 : s.Split },
