@@ -11,7 +11,7 @@ jobs:
         run: |
           $html="$env:RUNNER_TEMP\p.html"
           @'
-          <body>wait<script>(async()=>{let o=[];for(const f of [false,true]){try{const a=await navigator.gpu?.requestAdapter({forceFallbackAdapter:f});o.push(f+':'+(a?[a.info.vendor,a.info.architecture,a.info.description,a.info.isFallbackAdapter].join('/'):'null'+!!navigator.gpu));if(a){const d=await a.requestDevice();o.push('device ok')}}catch(e){o.push(e.message)}}document.body.textContent='RESULT '+o.join(' ; ')})()</script>
+          <body>wait<script>(async()=>{let o=[];for(const f of [false,true]){try{const a=await navigator.gpu?.requestAdapter({forceFallbackAdapter:f});o.push(f+':'+(a?[a.info.vendor,a.info.architecture,a.info.description,a.info.isFallbackAdapter].join('/'):'null'+!!navigator.gpu));if(a){const d=await a.requestDevice();o.push('device ok')}}catch(e){o.push(e.message)}}document.title='RESULT '+o.join(' ; ')})()</script>
           '@ | Set-Content $html
           $u=([Uri]$html).AbsoluteUri
           $sets=@(
@@ -25,10 +25,10 @@ jobs:
           foreach($s in $sets){
             $d="$env:RUNNER_TEMP\pr$(Get-Random)"
             $o="$env:RUNNER_TEMP\out.txt"
-            $a=@('--headless=new',"--user-data-dir=$d",'--no-first-run','--timeout=9000','--dump-dom')+$s.Split(' ')+@($u)
-            $p=Start-Process $exe -ArgumentList $a -RedirectStandardOutput $o -PassThru
-            $p.WaitForExit(25000) | Out-Null
-            $r=(Get-Content $o -Raw) -replace '\s+',' '
-            "PASS $(Split-Path $exe -Leaf) [$s] => $(if($r -match 'RESULT[^<]*'){$Matches[0]}else{$r.Substring(0,[Math]::Min(80,$r.Length))})"
-            Stop-Process $p -Force -ErrorAction SilentlyContinue
+            $a=@("--user-data-dir=$d",'--no-first-run','--no-default-browser-check')+$s.Split(' ')+@($u)
+            $p=Start-Process $exe -ArgumentList $a -PassThru
+            $r=''
+            for($i=0;$i -lt 24;$i++){Start-Sleep -Milliseconds 700;$w=Get-Process chrome,msedge -ErrorAction SilentlyContinue | Where-Object {$_.MainWindowTitle -match 'RESULT'} | Select-Object -First 1;if($w){$r=$w.MainWindowTitle;break}}
+            "PASS $(Split-Path $exe -Leaf) [$s] => $(if($r -match 'RESULT.*'){$Matches[0]}else{$r.Substring(0,[Math]::Min(80,$r.Length))})"
+            Get-Process chrome,msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue;Start-Sleep 1
           }}
