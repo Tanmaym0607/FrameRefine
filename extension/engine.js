@@ -192,7 +192,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.slotRemainder=0;
     this.history=false;
     this.priorMotion=false;
-    this.primed=this.mixing=this.due=false;
+    this.measured=this.primed=this.mixing=this.due=false;
     this.lastGenerated=-Infinity;
     this.start=0;
     this.shown=1;
@@ -214,7 +214,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.passes=[];
     if(this.fgOnly){
       // Two copies of the picture. Nothing larger than the source is stored.
-      const size=w<=ow && h<=oh?[w,h]:[ow,oh];
+      // HDR is scaled in linear light, on the way in, so it needs the full size.
+      const size=!this.hdr && w<=ow && h<=oh?[w,h]:[ow,oh];
       this.old=this.texture(...size,this.compact);
       this.current=this.texture(...size,this.compact);
       this.full=this.restore=this.raw=null;
@@ -408,7 +409,11 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const cleanup=(h<=360?.65:h<=720?.4:.23)*(level===0?.7:aggressive?.38:level===2&&!stable?.81:1);
     // The first frame only fills the motion pictures.
     const wants=this.allowed(rate)>1.05;
-    const generation=wants && this.primed && this.motion?.key===width+'x'+height;
+    if(rate>1.05)this.prepareMotion(width,height);
+    const generation=wants && this.primed;
+    // Real frames use the same vectors however many frames are generated, so
+    // that saving under load never changes them.
+    const steady=!this.fgOnly && temporal>0 && rate>1.05;
     this.values.set([ow,oh,+this.history,sharpness,cleanup,temporal,+this.hdr,
       generation?0:1,compare?(opts.split??50)/100:0,+(!!model || this.refined),+(level>=2),+this.priorMotion,opts.white || 1,+aggressive,+cascade,
       +(width!==ow || height!==oh)]);
@@ -421,7 +426,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       d.queue.writeBuffer(this.uniform,0,this.values);
       [this.old,this.current]=[this.current,this.old];
       this.run(enc,opts.player?'playerKeep':'keep',[external],this.current);
-      if(wants)this.measure(enc,this.current,width,height);
+      if(wants)this.measure(enc,this.current);
     }else{
       if(this.restore)this.recover(enc,external);
       else this.run(enc,opts.player?'playerDecode':'decode',[external],this.raw);
@@ -431,8 +436,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.run(enc,'reconstruct',[this.base,this.prediction,this.highPass],this.restore?.inner||this.fresh);
     if(this.restore)this.pass(enc,'compose',[this.restore.inner.view,this.full.view,this.raw.view,this.restore.box,this.restore.exact],this.fresh);
     [this.older,this.old,this.current]=[this.old,this.current,this.older];
-    if(wants)this.measure(enc,this.fresh,width,height);
-    if(generation && temporal>0){
+    const vectors=steady && this.measured;
+    if(wants || steady)this.measure(enc,this.fresh);
+    if(vectors){
       // Steady the picture with the vectors measured for the generated frames.
       const {flow,prior,inverse}=this.motion;
       this.values[11]=+this.priorSmall;
@@ -452,10 +458,11 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       this.priorMotion=false;
       [this.current,this.fresh]=[this.fresh,this.current];
     }
+    this.priorSmall=vectors;
     }
     if(wants)this.finish(enc);
     enc.end();
-    this.priorSmall=generation;
+    this.measured=wants || steady;
     this.mixing=generation;
     this.history=true;
     this.primed=wants;
@@ -493,13 +500,19 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     if(this.strain>=4 && now-(this.changed||0)>400){
       // Going back up failed. Wait longer before the next attempt.
       if(this.raised && now-this.raised<8000)this.patience=Math.min(120000,(this.patience||5000)*2);
-      if(this.relief<3)this.relief++;
+      if(this.relief<3)this.relief+=this.fgOnly || this.relief?1:2;
       this.strain=0;this.changed=this.calm=now;this.raised=0;
     }else if(this.relief>0 && now-Math.max(this.changed||0,this.calm||0)>(this.patience||5000)){
       this.relief--;this.changed=this.raised=now;
     }
   }
 
+  prepareMotion(width,height) {
+    if(this.motion?.key===width+'x'+height)return;
+    this.releaseMotion();
+    this.planMotion(width,height);
+    this.measured=this.primed=false;
+  }
   releaseMotion() {
     if(!this.motion)return;
     const own=this.motion.textures;
@@ -539,16 +552,15 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
 
   // Motion between the previous and this real frame, in both directions.
   // Records into the open compute pass of the frame.
-  measure(pass,picture,width,height) {
-    if(this.motion?.key!==width+'x'+height){this.releaseMotion();this.planMotion(width,height);this.primed=false;}
+  measure(pass,picture) {
     const plan=this.motion,{levels}=plan;
     for(const [i,level] of levels.entries()){
       [level.now,level.before]=[level.before,level.now];
       this.step(pass,i?'fgHalf':'fgSmall',[i?levels[i-1].now:picture],[level.now]);
     }
-    if(this.primed){
+    if(this.measured){
       [plan.flow,plan.prior]=[plan.prior,plan.flow];
-      const finest=this.relief>=1?1:0;
+      const finest=this.fgOnly && this.relief>=1?1:0;
       let coarse;
       for(let i=levels.length-1;i>=finest;i--){
         const {now,before,forward,back}=levels[i];
@@ -600,7 +612,6 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     let phase;
     if(this.whole){
       phase=Math.min(1,Math.max(0,Math.floor(progress*this.rate+half/slot))/this.rate);
-      if(phase===1)return;
     }else{
       if(slot>this.tick*1.1){
         if(time<this.nextSlot-half && time>this.nextSlot-2*slot)return;
@@ -665,7 +676,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       this.pending=(this.pending||0)+1;
       this.device.queue.onSubmittedWorkDone().then(()=>{
         this.busy=--this.pending>0;
-        if(this.primed || this.relief)this.pressure((performance.now()-start)/interval);
+        if(this.measured || this.relief)this.pressure((performance.now()-start)/interval);
       });
     }
   }
