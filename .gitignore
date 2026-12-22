@@ -10,6 +10,7 @@ __pycache__/
 /training/
 /tests/*
 !/tests/dynamic-fps.cjs
+!/tests/sixty-fps.cjs
 !/tests/render-size.cjs
 !/tests/locate-page.html
 !/tests/locate.ps1
