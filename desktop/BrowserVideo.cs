@@ -48,6 +48,7 @@ sealed class BrowserVideo : IDisposable
     volatile Found? found;
     volatile bool hurry;
     bool closed,fresh,started;
+    readonly long opened=Environment.TickCount64;
     public volatile bool Playing;
     public int Checks {get;private set;}
     public string? Failure {get;private set;}
@@ -152,7 +153,12 @@ sealed class BrowserVideo : IDisposable
             if(++Checks==30)timer.Change(120,120);
             // The compositor sends nothing for a still window. The last picture
             // is still in the texture and counts as an unchanged check.
-            if(!started)return;
+            if(device.DeviceRemovedReason.Failure){Failure="Capture device lost";return;}
+            if(!started){
+                // Even a still window sends one picture. Without it, start again.
+                if(Environment.TickCount64-opened>3000)Failure="The browser window sent no picture";
+                return;
+            }
             var mapped=context.Map(staging,0,MapMode.Read,Vortice.Direct3D11.MapFlags.None);
             try {found=locator.Update(mapped.DataPointer,(int)mapped.RowPitch,window.Video.Width,window.Video.Height,Playing,screen) is {} r?new(r):null;}
             finally {context.Unmap(staging,0);}
