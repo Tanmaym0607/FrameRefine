@@ -102,7 +102,8 @@
       tick=now;
       if(rates && now-lastReport>1500){rates=null;indicator.counter.remove();}
       if(waiting && !engine.busy)render(waiting);
-      engine.interpolate(performance.now());
+      // The refresh time is even. The moment this script runs is not.
+      engine.interpolate(now);
       requestAnimationFrame(refresh);
     }
     requestAnimationFrame(refresh);
@@ -167,7 +168,7 @@
       last=timestamp;
       received++;
       // Keep a frame that arrives early. A paused video sends no other one.
-      if(engine.busy){skips++;waiting=event.data;return;}
+      if(engine.busy){skips++;engine.pressure?.(1);waiting=event.data;return;}
       render(event.data);
     });
     function render({settings}){

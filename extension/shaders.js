@@ -421,11 +421,7 @@ globalThis.FrameRefineShaders = (() => {
     let rgb=c.rgb+clamp(delta,vec3f(-.04),vec3f(.04))*u.temporal*trust;
     textureStore(dest,p,vec4f(rgb,luma(rgb)));
   `);
-  const present = common + `
-    @group(0) @binding(2) var current: texture_2d<f32>;
-    @group(0) @binding(3) var previous: texture_2d<f32>;
-    @group(0) @binding(4) var flow: texture_2d<f32>;
-    @group(0) @binding(5) var raw: texture_2d<f32>;
+  const screenDetail=`
     // Restore local contrast at the display pixel scale, after reconstruction.
     // Keep the correction out of history to avoid feedback and accumulated halos.
     fn detailAt(t:texture_2d<f32>,pos:vec2i)->f32{
@@ -450,11 +446,27 @@ globalThis.FrameRefineShaders = (() => {
       let limit=min(.052,range*.23);
       return clamp(delta,max(-limit,min(0.,lo-c)-margin),min(limit,max(0.,hi-c)+margin));
     }
+  `;
+  const screenVertex=`
     struct ScreenPoint { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
     @vertex fn vertex(@builtin(vertex_index) i:u32)->ScreenPoint{
       let v=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
       return ScreenPoint(vec4f(v[i],0,1),v[i]*vec2f(.5,-.5)+vec2f(.5));
     }
+    fn screenColor(color:vec3f)->vec4f{
+      var rgb=color;
+      if(u.hdr>.5){
+        let magnitude=abs(rgb);
+        rgb=sign(rgb)*select(magnitude/12.92,pow((magnitude+.055)/1.055,vec3f(2.4)),magnitude>vec3f(.04045));
+      }
+      return vec4f(rgb,1.);
+    }
+  `;
+  const present = common + `
+    @group(0) @binding(2) var current: texture_2d<f32>;
+    @group(0) @binding(3) var raw: texture_2d<f32>;
+    ${screenDetail}
+    ${screenVertex}
     @fragment fn fragment(point:ScreenPoint)->@location(0) vec4f{
       let uv=select(point.pos.xy/u.size,point.uv,u.fitVideo>.5);
       let footprint=fwidth(point.uv);
@@ -466,31 +478,345 @@ globalThis.FrameRefineShaders = (() => {
         rgb=(sampleAt(current,uv-d)+sampleAt(current,uv+d)+
              sampleAt(current,uv-e)+sampleAt(current,uv+e)).rgb*.25;
       }else{rgb=textureLoad(current,vec2i(point.pos.xy),0).rgb;}
-      var detailUV=uv;
-      if(u.phase<1. && u.history>0.) {
-        let flow0=sampleAt(flow,uv);
-        let v=sampleAt(flow,uv-(1.-u.phase)*flow0.xy);
-        let a=sampleAt(previous,uv+u.phase*v.xy);
-        let b=sampleAt(current,uv-(1.-u.phase)*v.xy);
-        let nearest=select(sampleAt(previous,uv).rgb,rgb,u.phase>=.5);
-        let weight=v.z*(1.-smoothstep(.04,.22,length(a.rgb-b.rgb)));
-        rgb=mix(nearest,mix(a.rgb,b.rgb,u.phase),weight);
-        detailUV+=weight*select(-(1.-u.phase),u.phase,u.phase<.5)*v.xy;
-      }
-      if(u.aggressive>.5){
-        let k=vec2i(detailUV*u.size);
-        if(u.phase<.5){rgb+=vec3f(detailAt(previous,k));}
-        else{rgb+=vec3f(detailAt(current,k));}
-      }
+      if(u.aggressive>.5){rgb+=vec3f(detailAt(current,vec2i(uv*u.size)));}
       if(u.compare>0. && uv.x<u.compare) {rgb=sampleAt(raw,uv).rgb;}
       if(u.compare>0. && abs(uv.x-u.compare)<footprint.x) {rgb=vec3f(.42,.96,.84);}
-      if(u.hdr>.5){
-        let magnitude=abs(rgb);
-        rgb=sign(rgb)*select(magnitude/12.92,pow((magnitude+.055)/1.055,vec3f(2.4)),magnitude>vec3f(.04045));
-      }
-      return vec4f(rgb,1.);
+      return screenColor(rgb);
     }
   `;
+  // ---- Frame generation ----------------------------------------------------
+  // Motion is measured on a small picture (about 640 pixels wide) whatever the
+  // output size is, in both directions, from coarse to fine. Vectors are stored
+  // relative to the picture size, so every pass can sample them with uv.
+  const small=(bindings,outputs,body,extra='',format='rgba16float')=>common+bindings.map((name,i)=>
+    `@group(0) @binding(${i+2}) var ${name}: texture_2d<f32>;`).join('\n')+outputs.map((name,i)=>
+    `@group(0) @binding(${bindings.length+2+i}) var ${name}: texture_storage_2d<${format},write>;`).join('\n')+`
+    ${extra}
+    @compute @workgroup_size(8,8)
+    fn main(@builtin(global_invocation_id) id: vec3u) {
+      let dim=textureDimensions(${outputs[0]});
+      if(any(id.xy>=dim)){return;}
+      let p=vec2i(id.xy);
+      let uv=(vec2f(p)+.5)/vec2f(dim);
+      // Every pass gets the same first two bindings, used or not.
+      _=u.size;_=linearSampler;
+      ${body}
+    }`;
+  // Average the source pixels behind one small pixel. Two bilinear reads per
+  // axis cover up to four source pixels. Keeps luma and part of the chroma.
+  const fgSmall=small(['src'],['dest'],`
+    let ratio=vec2f(textureDimensions(src))/vec2f(dim);
+    let n=vec2i(clamp(ceil(ratio*.5-.05),vec2f(1.),vec2f(4.)));
+    var rgb=vec3f(0.);
+    for(var y=0;y<n.y;y++){for(var x=0;x<n.x;x++){
+      let off=(vec2f(f32(x),f32(y))+.5)/vec2f(n)-.5;
+      rgb+=sampleAt(src,uv+off/vec2f(dim)).rgb;
+    }}
+    rgb=clamp(rgb/f32(n.x*n.y),vec3f(0.),vec3f(1.5));
+    let y=luma(rgb);
+    textureStore(dest,p,vec4f(y,.4*(rgb.b-y),.4*(rgb.r-y),1.));
+  `);
+  // Median of medians, close enough to a true median and much cheaper.
+  const middle=`
+    fn within(q:vec2f)->bool{return all(q>=vec2f(0.)) && all(q<=vec2f(1.));}
+    fn mid(a:vec2f,b:vec2f,c:vec2f)->vec2f{return max(min(a,b),min(max(a,b),c));}
+    fn around(t:texture_2d<f32>,p:vec2i,d:i32)->vec2f{
+      var v:array<vec2f,3>;
+      for(var y=0;y<3;y++){v[y]=mid(read(t,p+vec2i(-d,(y-1)*d)).xy,read(t,p+vec2i(0,(y-1)*d)).xy,read(t,p+vec2i(d,(y-1)*d)).xy);}
+      return mid(v[0],v[1],v[2]);
+    }`;
+  const fgHalf=small(['src'],['dest'],`
+    let d=1./vec2f(textureDimensions(src));
+    textureStore(dest,p,.25*(sampleAt(src,uv-d)+sampleAt(src,uv+d)+
+      sampleAt(src,uv+vec2f(d.x,-d.y))+sampleAt(src,uv+vec2f(-d.x,d.y))));
+  `);
+  // One 8x8 window per 4x4 cell. Candidates come from the coarser level, then
+  // a short local search. 'top' searches everything, 'last' adds a gradient
+  // step for sub-pixel motion.
+  const search=kind=>small(kind==='top'?['now','before']:['now','before','coarseF','coarseB'],['outF','outB'],`
+    let px=1./vec2f(textureDimensions(now));
+    textureStore(outF,p,estimate(now,before,${kind==='top'?'':'coarseF,'}uv,px));
+    textureStore(outB,p,estimate(before,now,${kind==='top'?'':'coarseB,'}uv,px));
+  `,`
+    var<private> block:array<vec3f,16>;
+    var<private> pull:f32;
+    var<private> edge:f32;
+    const DIRECTIONS=array<vec2f,8>(vec2f(1.,0.),vec2f(-1.,0.),vec2f(0.,1.),vec2f(0.,-1.),vec2f(1.,1.),vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.));
+    fn tap(i:i32)->vec2f{return vec2f(vec2i(i&3,i>>2)*2-3);}
+    fn cost(t:texture_2d<f32>,at:vec2f,px:vec2f)->f32{
+      var sum=0.;
+      for(var i=0;i<16;i++){
+        let q=at+tap(i)*px;
+        let d=abs(block[i]-sampleAt(t,q).xyz);
+        // Outside the picture nothing is known. Let the neighbours decide.
+        let e=d.x+d.y+d.z;
+        sum+=select(e,min(e,edge),!within(q));
+      }
+      return sum/16.;
+    }
+    // Neighbours move alike. Small corrections are free, a repeated texture
+    // is not a reason to jump to the next repetition.
+    fn apart(v:vec2f,guess:vec2f,px:vec2f)->f32{
+      return pull*clamp(length((v-guess)/px)-${kind==='last'?'1.':'0.'},0.,16.);
+    }
+    ${kind==='last'?`
+    var<private> slope:array<vec2f,16>;
+    // Sub-pixel motion from the brightness gradient. Two steps are enough.
+    fn settle(b:texture_2d<f32>,start:vec3f,guess:vec2f,uv:vec2f,px:vec2f)->vec3f{
+      var at=start;
+      if(at.z<.0015){return at;}
+      var h=vec3f(1e-4,0.,1e-4);
+      for(var i=0;i<16;i++){let g=slope[i];h+=vec3f(g.x*g.x,g.x*g.y,g.y*g.y);}
+      let det=h.x*h.z-h.y*h.y;
+      for(var k=0;k<2;k++){
+        var r=vec2f(0.);
+        for(var i=0;i<16;i++){r+=slope[i]*(block[i].x-sampleAt(b,uv+at.xy+tap(i)*px).x);}
+        let v=at.xy+clamp(vec2f(h.z*r.x-h.y*r.y,h.x*r.y-h.y*r.x)/det,vec2f(-1.),vec2f(1.))*px;
+        let e=cost(b,uv+v,px)+apart(v,guess,px);
+        if(e>=at.z){break;}
+        at=vec3f(v,e);
+      }
+      return at;
+    }`:''}
+    fn estimate(a:texture_2d<f32>,b:texture_2d<f32>,${kind==='top'?'':'coarse:texture_2d<f32>,'}uv:vec2f,px:vec2f)->vec4f{
+      var mean=0.;
+      for(var i=0;i<16;i++){block[i]=sampleAt(a,uv+tap(i)*px).xyz;mean+=block[i].x/16.;}
+      // Weigh neighbours against the contrast of this cell.
+      var contrast=0.;
+      for(var i=0;i<16;i++){contrast+=abs(block[i].x-mean)/16.;}
+      pull=${kind==='top'?'.0015':'.0003'}+${kind==='last'?'.02':'.04'}*contrast;
+      edge=${kind==='top'?'9.':'.02+1.2*contrast'};
+      ${kind==='last'?`for(var i=0;i<16;i++){
+        let q=uv+tap(i)*px;
+        slope[i]=.5*vec2f(sampleAt(a,q+vec2f(px.x,0.)).x-sampleAt(a,q-vec2f(px.x,0.)).x,
+                          sampleAt(a,q+vec2f(0.,px.y)).x-sampleAt(a,q-vec2f(0.,px.y)).x);
+      }`:''}
+      let still=cost(b,uv,px);
+      var best=vec2f(0.);
+      var error=still;
+      ${kind==='top'?`
+      for(var y=-4;y<=4;y++){for(var x=-4;x<=4;x++){
+        let o=vec2f(f32(x),f32(y));
+        let e=cost(b,uv+o*px,px)+pull*length(o);
+        if(e<error){error=e;best=o*px;}
+      }}`:`
+      // The parent cell and its neighbours on the side of this cell.
+      let at=uv*vec2f(textureDimensions(coarse));
+      let side=select(vec2f(-1.),vec2f(1.),fract(at)>vec2f(.5));
+      let parent=vec2i(at);
+      let guess=around(coarse,parent,1);
+      error+=apart(best,guess,px);
+      for(var i=0;i<${kind==='last'?4:6};i++){
+        let o=array<vec2f,6>(vec2f(0.),vec2f(1.,0.),vec2f(0.,1.),vec2f(1.,1.),vec2f(-1.,0.),vec2f(0.,-1.))[i]*side;
+        let v=select(read(coarse,parent+vec2i(o)).xy,guess,i==0);
+        if(i>0 && all(abs(v-guess)<.25*px)){continue;}
+        let e=cost(b,uv+v,px)+apart(v,guess,px);
+        if(e<error){error=e;best=v;}
+      }
+      ${kind==='mid'?`
+      for(var r=2.;r>=1.;r-=1.){`:'{let r=1.;'}
+        let origin=best;
+        for(var i=0;i<${kind==='mid'?8:4};i++){
+          let v=origin+DIRECTIONS[i]*r*px;
+          let e=cost(b,uv+v,px)+apart(v,guess,px);
+          if(e<error){error=e;best=v;}
+        }
+      }`}
+      ${kind==='last'?`
+      var found=settle(b,vec3f(best,error),guess,uv,px);
+      if(found.z>.004 && length(found.xy/px)>2. && within(uv+found.xy)){
+        // Not a good match. The coarse levels can mistake a repeated texture or
+        // a caption, so look again around no motion, without their advice.
+        var again=vec3f(0.,0.,still);
+        for(var r=4.;r>=1.;r*=.5){
+          let origin=again.xy;
+          for(var i=0;i<8;i++){
+            let v=origin+DIRECTIONS[i]*r*px;
+            let e=cost(b,uv+v,px)+.2*apart(v,vec2f(0.),px);
+            if(e<again.z){again=vec3f(v,e);}
+          }
+        }
+        again=settle(b,again,again.xy,uv,px);
+        if(again.z<.95*found.z){found=again;}
+      }
+      best=found.xy;error=found.z;`:''}
+      return vec4f(best,min(error,still),still);
+    }
+  `+middle);
+  // Mean matching error of the whole picture. A new scene matches nowhere.
+  const fgCut=common+`
+    @group(0) @binding(2) var matched: texture_2d<f32>;
+    @group(0) @binding(3) var now: texture_2d<f32>;
+    @group(0) @binding(4) var before: texture_2d<f32>;
+    @group(0) @binding(5) var dest: texture_storage_2d<rgba16float,write>;
+    @compute @workgroup_size(1)
+    fn main(){
+      _=u.size;
+      let n=vec2i(textureDimensions(matched));
+      var sum=0.;var bad=0.;var spread=0.;
+      for(var y=0;y<n.y;y++){for(var x=0;x<n.x;x++){
+        let e=textureLoad(matched,vec2i(x,y),0).z;
+        sum+=e;bad+=step(.04,e);
+        let c=(vec2f(f32(x),f32(y))+.5)/vec2f(n);let d=1.5/vec2f(n);
+        spread+=abs(sampleAt(now,c+d).x-sampleAt(now,c-d).x)+abs(sampleAt(before,c+d).x-sampleAt(before,c-d).x);
+      }}
+      let k=1./f32(n.x*n.y);
+      let mean=sum*k;
+      let cut=smoothstep(.45,.65,bad*k);
+      textureStore(dest,vec2i(0),vec4f(cut,mean,bad*k,.5*spread*k));
+    }`;
+  // Remove lone wrong vectors, then compare both directions. z is how well the
+  // cell matched, w whether the other direction agrees (visible in both).
+  const fgTidy=small(['rawF','rawB','now','before','cut'],['outF','outB'],`
+    let px=.25/vec2f(dim);
+    let seen=1.-read(cut,vec2i(0)).x;
+    let f=tidy(rawF,now,before,uv,px);
+    let b=tidy(rawB,before,now,uv,px);
+    textureStore(outF,p,vec4f(f.xy,seen*(1.-smoothstep(.025,.115,f.z)),agree(rawB,uv,f.xy,px)));
+    textureStore(outB,p,vec4f(b.xy,seen*(1.-smoothstep(.025,.115,b.z)),agree(rawF,uv,b.xy,px)));
+  `,`
+    fn agree(t:texture_2d<f32>,uv:vec2f,v:vec2f,px:vec2f)->f32{
+      let off=length((v+sampleAt(t,uv+v).xy)/px);
+      let inside=all(uv+v>=vec2f(0.)) && all(uv+v<=vec2f(1.));
+      return select(0.,1.-smoothstep(1.,3.,off-.05*length(v/px)),inside);
+    }
+    fn tidy(t:texture_2d<f32>,a:texture_2d<f32>,b:texture_2d<f32>,uv:vec2f,px:vec2f)->vec3f{
+      let at=vec2i(uv*vec2f(textureDimensions(t)));
+      var v:array<vec4f,9>;
+      for(var i=0;i<9;i++){v[i]=read(t,at+vec2i(i%3-1,i/3-1));}
+      let m=mid(mid(v[0].xy,v[1].xy,v[2].xy),mid(v[3].xy,v[4].xy,v[5].xy),mid(v[6].xy,v[7].xy,v[8].xy));
+      var sum=vec3f(0.);var total=0.;
+      for(var i=0;i<9;i++){
+        let d=(v[i].xy-m)/px;
+        let far=dot(d,d);
+        let w=1./((v[i].z+.004)*(1.+4.*far*far));
+        sum+=w*v[i].xyz;total+=w;
+      }
+      sum/=total;
+      // A wider vote. Where the surroundings agree on another vector that fits
+      // this cell about as well, a repeated texture has misled the search.
+      let wide=around(t,at,5);
+      if(length((sum.xy-wide)/px)>1.){
+        var e=vec2f(0.);
+        for(var i=0;i<16;i++){
+          let q=uv+vec2f(vec2i(i&3,i>>2)*2-3)*px;
+          let c=sampleAt(a,q).xyz;
+          let h=abs(c-sampleAt(b,q+sum.xy).xyz);
+          // No opinion on what has left the picture.
+          let g=select(h,abs(c-sampleAt(b,q+wide).xyz),within(q+wide));
+          e+=vec2f(g.x+g.y+g.z,h.x+h.y+h.z)/16.;
+        }
+        if(e.x<1.25*e.y+.003){return vec3f(wide,e.x);}
+      }
+      return sum;
+    }
+  `+middle);
+  // The motion of what is visible in each cell at the generated moment, tested
+  // against both pictures. z is the share of the newer picture: 0 or 1 where
+  // the content exists in one picture only. w is the remaining error.
+  const fgMoment=small(['now','before','flowF','flowB','cut'],['dest'],`
+    let t=u.phase;
+    let px=1./vec2f(textureDimensions(now));
+    let f0=sampleAt(flowF,uv);
+    let b0=sampleAt(flowB,uv);
+    var tried:array<vec2f,13>;
+    var best=vec4f(0.);
+    var lowest=1e3;
+    var count=0;
+    for(var i=0;i<13;i++){
+      var m=vec2f(0.);
+      if(i==0){m=-sampleAt(flowF,uv-(1.-t)*f0.xy).xy;}
+      else if(i==1){m=sampleAt(flowB,uv-t*b0.xy).xy;}
+      else if(i==2){m=-f0.xy;}
+      else if(i==3){m=b0.xy;}
+      else if(i<12){
+        let k=i-4;
+        let q=p+array<vec2i,4>(vec2i(1,0),vec2i(0,1),vec2i(-1,0),vec2i(0,-1))[k&3]*select(2,5,k>3);
+        if((k&1)==0){m=-read(flowF,q).xy;}else{m=read(flowB,q).xy;}
+      }
+      var known=false;
+      for(var j=0;j<count;j++){known=known||all(abs(m-tried[j])<.4*px);}
+      if(known){continue;}
+      tried[count]=m;count++;
+      let s=judge(uv,m,t,px);
+      if(s.x<lowest){lowest=s.x;best=vec4f(m,s.y,s.z);}
+    }
+    textureStore(dest,p,vec4f(best.xyz,best.w+read(cut,vec2i(0)).x));
+  `,`
+    // x: score, y: share of the newer picture, z: error that lowers confidence.
+    fn judge(uv:vec2f,m:vec2f,t:f32,px:vec2f)->vec3f{
+      let pa=uv-t*m;
+      let pb=uv+(1.-t)*m;
+      let b=sampleAt(flowB,pa);
+      let f=sampleAt(flowF,pb);
+      let offA=min(8.,length((m-b.xy)/px));
+      let offB=min(8.,length((m+f.xy)/px));
+      var photo=0.;
+      for(var i=0;i<9;i++){
+        let o=vec2f(vec2i(i%3-1,i/3-1))*1.5*px;
+        let d=abs(sampleAt(before,pa+o).xyz-sampleAt(now,pb+o).xyz);
+        photo+=d.x+d.y+d.z;
+      }
+      photo/=9.;
+      let inA=all(pa>=vec2f(0.)) && all(pa<=vec2f(1.));
+      let inB=all(pb>=vec2f(0.)) && all(pb<=vec2f(1.));
+      let both=photo+.004*(offA+offB)+select(.2,0.,inA && inB);
+      let onlyA=.03+.01*offA+.04*b.w+select(1.,0.,inA);
+      let onlyB=.03+.01*offB+.04*f.w+select(1.,0.,inB);
+      if(both<=min(onlyA,onlyB)){return vec3f(both,t,photo);}
+      if(onlyA<=onlyB){return vec3f(onlyA,0.,.01*offA);}
+      return vec3f(onlyB,1.,.01*offB);
+    }
+  `);
+  // The picture as it reaches the screen, stored once per real frame: fitted to
+  // the player and with display-scale contrast. Generated frames reuse it.
+  const fgFinish=format=>small(['current'],['dest'],`
+    let at=select((vec2f(p)+.5)/u.size,uv,u.fitVideo>.5);
+    var rgb=read(current,p).rgb;
+    if(u.fitVideo>.5){
+      let d=max(vec2f(0.),1./vec2f(dim)-1./u.size)*.5;
+      let e=d*vec2f(1.,-1.);
+      rgb=(sampleAt(current,at-d)+sampleAt(current,at+d)+
+           sampleAt(current,at-e)+sampleAt(current,at+e)).rgb*.25;
+    }
+    if(u.aggressive>.5){rgb+=vec3f(detailAt(current,vec2i(at*u.size)));}
+    textureStore(dest,p,vec4f(rgb,1.));
+  `,screenDetail,format);
+  // Real and generated pictures while frame generation is on. Three reads for
+  // a generated pixel, one for a real one.
+  const fgShow=common+`
+    @group(0) @binding(2) var current: texture_2d<f32>;
+    @group(0) @binding(3) var previous: texture_2d<f32>;
+    @group(0) @binding(4) var moment: texture_2d<f32>;
+    @group(0) @binding(5) var raw: texture_2d<f32>;
+    ${screenVertex}
+    @fragment fn fragment(point:ScreenPoint)->@location(0) vec4f{
+      let uv=point.uv;
+      let footprint=fwidth(uv);
+      var rgb:vec3f;
+      if(u.phase>=1.){rgb=sampleAt(current,uv).rgb;}
+      else if(u.phase<=0.){rgb=sampleAt(previous,uv).rgb;}
+      else{
+        let m=sampleAt(moment,uv);
+        let a=sampleAt(previous,uv-u.phase*m.xy).rgb;
+        let b=sampleAt(current,uv+(1.-u.phase)*m.xy).rgb;
+        // Two sharp pictures that disagree look worse mixed than either one.
+        let gap=length(a-b);
+        rgb=mix(a,b,mix(m.z,step(.5,m.z),smoothstep(.08,.3,gap)));
+        let sure=1.-smoothstep(.05,.13,m.w);
+        if(gap>.12 || sure<.99){
+          // Captions and logos stay where they are while the picture moves.
+          let c=sampleAt(previous,uv).rgb;
+          let d=sampleAt(current,uv).rgb;
+          let still=sure*max(smoothstep(.01,.03,m.w),smoothstep(.02,.2,abs(m.z-u.phase)))*smoothstep(.12,.35,gap)*(1.-smoothstep(.2,.5,length(c-d)/(gap+.02)));
+          rgb=mix(select(d,c,u.phase<.5),rgb,sure);
+          rgb=mix(rgb,mix(c,d,u.phase),still);
+        }
+      }
+      if(u.compare>0. && uv.x<u.compare){rgb=sampleAt(raw,uv).rgb;}
+      if(u.compare>0. && abs(uv.x-u.compare)<footprint.x){rgb=vec3f(.42,.96,.84);}
+      return screenColor(rgb);
+    }`;
   // Torch stores [out,in,y,x] then bias. Each pass emits four packed
   // channels. Only numeric constants enter the shader from the local file.
   function residual(weights){
@@ -516,5 +842,6 @@ globalThis.FrameRefineShaders = (() => {
     }
     return shaders;
   }
-  return {residual,decode,playerDecode,restoreY:undo(true),restoreX:undo(false),compose,clean,network,ensemble,reconstruct,motion,history,stabilize,present};
+  return {residual,decode,playerDecode,restoreY:undo(true),restoreX:undo(false),compose,clean,network,ensemble,reconstruct,motion,history,stabilize,present,
+    frameGen:{fgSmall,fgHalf,fgTop:search('top'),fgMid:search('mid'),fgLast:search('last'),fgCut,fgTidy,fgMoment},fgFinish,fgShow};
 })();
