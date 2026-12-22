@@ -27,7 +27,7 @@ $root=Split-Path $App
 $engine=Join-Path $root 'extension/engine.js'
 (Get-Content $engine -Raw).Replace('adapter.info?.isFallbackAdapter','false').Replace('navigator.gpu.requestAdapter()',
   '(await navigator.gpu.requestAdapter({forceFallbackAdapter:true}) ?? await navigator.gpu.requestAdapter())') | Set-Content $engine -NoNewline
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--enable-unsafe-webgpu --use-webgpu-adapter=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist --use-angle=d3d11-warp --disable-gpu-sandbox'
+$env:FR_TEST_BROWSER='--enable-unsafe-webgpu --use-webgpu-adapter=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist --use-angle=d3d11-warp --disable-gpu-sandbox'
 $env:FR_ISOLATED_TEST='1'
 $chrome="$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
 $page=([Uri](Resolve-Path "$PSScriptRoot/locate-page.html").Path).AbsoluteUri

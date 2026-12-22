@@ -201,7 +201,9 @@ sealed class PlayerOverlay:Form
     async void Initialize(object? sender,EventArgs e)
     {
         try {
-            var environment=await CoreWebView2Environment.CreateAsync(null,Path.Combine(Bridge.Folder,"Renderer"));
+            // The automated check renders in software.
+            var options=Bridge.Isolated?new CoreWebView2EnvironmentOptions(Environment.GetEnvironmentVariable("FR_TEST_BROWSER")):null;
+            var environment=await CoreWebView2Environment.CreateAsync(null,Path.Combine(Bridge.Folder,"Renderer"),options);
             if(closed)return;
             await view.EnsureCoreWebView2Async(environment);
             if(closed)return;
