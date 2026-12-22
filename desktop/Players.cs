@@ -198,7 +198,13 @@ sealed class Players : IDisposable
             lastBrowser=page?.Handle??IntPtr.Zero;
             lastSeen=Environment.TickCount64;
         }else page=lastBrowser!=IntPtr.Zero && (own || Environment.TickCount64-lastSeen<700)?PlayerTarget.Browser(lastBrowser):null;
-        return page!=null && owner.ExtensionPlaying(page.Name)?null:page;
+        if(page==null || owner.ExtensionPlaying(page.Name))return null;
+        // The extension sees the page itself. Between two videos, and while one is
+        // paused, a search of the screen would only find something else. Search
+        // when Windows still reports playback, or when the shortcut asks for it.
+        if(searching==0 && overlay is not {InBrowser:true,Parked:false} &&
+            owner.ExtensionWaiting(page.Name,out long quiet) && (quiet<4000 || BrowserPlaying(page.Name)!=true))return null;
+        return page;
     }
     void DropBrowser(){browser?.Dispose();browser=null;}
     internal static void Trace(string text)

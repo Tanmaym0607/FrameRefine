@@ -220,6 +220,16 @@ sealed class Coordinator
     // must not stop screen capture in Chrome. Unknown browsers count as this one.
     public bool ExtensionPlaying(string browser)=>clients.Values.Any(r=>r.Score>0 && Environment.TickCount64-r.At<3000 &&
         (r.Browser=="" || r.Browser==browser) && Handles(r));
+    // The extension is connected in this browser and sees no video. It loses one
+    // for a moment when a Short or a Reel is swiped, and for longer when it is
+    // paused. Quiet is the time since it last had one.
+    public bool ExtensionWaiting(string browser,out long quiet)
+    {
+        quiet=Environment.TickCount64-lastVideo;
+        var own=clients.Values.Where(r=>Environment.TickCount64-r.At<3000 && (r.Browser=="" || r.Browser==browser)).ToList();
+        return own.Count>0 && own.All(r=>r.Reported<=0);
+    }
+    long lastVideo=-60000;
     public string CaptureHint {get;set;}="";
     public Metrics? Current => Enabled?Local ?? clients.GetValueOrDefault(Winner)?.Stats:null;
     public void PlayerStatus(Metrics? metrics,IntPtr window=default)
@@ -413,6 +423,7 @@ sealed class Coordinator
                             display=probe.Read(window);
                         }
                         long used=score<=0 || !clients.TryGetValue(id,out var before) || PlayerTarget.InUse(window,browser)?Environment.TickCount64:before.Used;
+                        if(message.Score>0)lastVideo=Environment.TickCount64;
                         clients[id]=new(score,message.Stats,Environment.TickCount64,window,shortcut,message.Score,message.Scaled,browser,used);
                         // Extension 1.9.0 waits for a request per tab. A browser can
                         // keep it in memory after an update, so ask on its behalf.
