@@ -143,22 +143,27 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     }catch(err){if(!this.closed)console.warn('Using baseline FSRCNNX',err.message);}
   }
 
-  prepareModel(width) {
-    if (!width || this.networks[width]) return;
-    const network = this.networks[width] = {status:'compiling'};
+  // Aggressive also runs the model on mirrored views and on a second scale.
+  // Their shaders are compiled when that preset first asks for them.
+  prepareModel(width,extras=width===16) {
+    if (!width || this.networks[width]?.wanted>=+extras+1) return;
+    const network = this.networks[width] ??= {wanted:0,jobs:[]};
+    if (network.status==='failed') return;
+    const known=network.wanted;
+    network.wanted=+extras+1;
+    network.status='compiling';
     // Compile separately from presentation. Keep the spatial renderer running
     // until every pass of the selected model is available.
-    const stages=FrameRefineShaders.stages(FrameRefineModels[width],!!this.device.features?.has('shader-f16'));
-    Promise.all(stages.map(async ({views,...stage})=>{
-      stage.views={};
-      // Only the 16 channel model runs on mirrored views and a second scale.
-      await Promise.all(Object.entries(views).filter(([view])=>!view || width===16).map(async ([view,{code,gather}])=>{
+    network.source ??= FrameRefineShaders.stages(FrameRefineModels[width],!!this.device.features?.has('shader-f16'))
+      .map(({views,...stage})=>({...stage,code:views,views:{}}));
+    network.jobs.push(...network.source.flatMap(stage=>Object.entries(stage.code)
+      .filter(([view])=>view?extras:!known).map(async ([view,{code,gather}])=>{
         stage.views[view]={gather,pipeline:await this.compile(code,stage.label+' '+view)};
-      }));
-      return stage;
-    })).then(stages => {
-      network.stages=stages;
-      network.status='ready';
+      })));
+    Promise.all(network.jobs).then(() => {
+      network.stages=network.source;
+      network.extras ||= extras;
+      if(network.wanted===+extras+1)network.status='ready';
     }).catch(error => {
       if (!this.closed) console.warn('FrameRefine model unavailable',error);
       network.status='failed';
@@ -239,18 +244,18 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       this.passes.push({pipeline:this.pipelines['fuse'+views],inputs:predictions,output:this.prediction});
     }
     if(this.refined){
-      const [a,b,c,d,e]=this.refiner.pipelines;
-      const step=(pipeline,...inputs)=>{
-        const output=this.texture(w,h);
-        this.passes.push({pipeline,inputs,output});
-        return output;
+      const [first,second,last]=this.refiner.pipelines;
+      const step=(pipeline,count,...inputs)=>{
+        const outputs=Array.from({length:count},()=>this.texture(w,h));
+        this.passes.push({pipeline,inputs,outputs});
+        return outputs;
       };
-      const x=step(a,this.base,this.prediction), y=step(b,this.base,this.prediction);
-      this.prediction=step(e,step(c,x,y),step(d,x,y),this.prediction);
+      const features=step(second,2,...step(first,2,this.base,this.prediction));
+      [this.prediction]=step(last,1,...features,this.prediction);
     }
     this.highPass=this.prediction;
     if(cascade){
-      this.highPass=this.planNetwork(this.prediction,cascade===true?model:cascade,[],'packed');
+      this.highPass=this.planNetwork(this.prediction,model,[],'packed');
     }
   }
 
@@ -369,15 +374,16 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const scale=Math.min(ow/w,oh/h);
     this.fgOnly=opts.upscale===false;
     const desired=!this.fgOnly && level>0 && (scale>1.001 || (opts.player && !opts.nativeFit)) ? (level>=2?16:8) : 0;
-    this.prepareModel(desired);
-    const model=this.networks[desired]?.status==='ready' ? desired : 0;
+    this.prepareModel(desired,level>=3);
+    const network=this.networks[desired];
+    const model=network?.stages && network.status!=='failed' ? desired : 0;
     const aggressive=!this.fgOnly && level>=3;
     const effort=opts.effort??2;
     // Keep the full 16-channel network and temporal/detail passes at HD.
     // At high input rates a second mirrored evaluation can exceed the
     // whole frame budget. Use the same path with and without interpolation.
     const fastHD=w*h>=1500000 && (interval<22 || opts.fastSource);
-    const views=aggressive && model && !fastHD && effort>=0?(w*h<=640*1024 && effort>0?4:2):1;
+    const views=aggressive && model && network.extras && !fastHD && effort>=0?(w*h<=640*1024 && effort>0?4:2):1;
     const cascade=views>1 && scale>=2.5 && effort===2;
     // Screen capture can work on a smaller grid than the captured picture.
     // Keep the captured pixels for the original side of a comparison.
