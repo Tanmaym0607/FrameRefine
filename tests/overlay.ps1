@@ -32,7 +32,12 @@ $env:FR_ISOLATED_TEST='1'
 $chrome="$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
 $page=([Uri](Resolve-Path "$PSScriptRoot/locate-page.html").Path).AbsoluteUri
 $profile=Join-Path $env:RUNNER_TEMP "overlay-chrome-$Label"
-Start-Process $chrome -ArgumentList "--user-data-dir=$profile",'--no-first-run','--no-default-browser-check','--window-position=0,0','--window-size=1020,720',$page
+function Open($address){
+  Get-Process chrome -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep 1
+  Start-Process $chrome -ArgumentList "--user-data-dir=$profile",'--no-first-run','--no-default-browser-check','--hide-crash-restore-bubble','--window-position=0,0','--window-size=1020,720',$address
+}
+Open $page
 function Front{
   for($i=0;$i -lt 40;$i++){
     $window=Get-Process chrome -ErrorAction SilentlyContinue | Where-Object {$_.MainWindowTitle -match 'FRTEST'} | Select-Object -First 1
@@ -45,7 +50,8 @@ $failed=0
 function Check($name,$options,[switch]$Cover,[switch]$Settings,$expect){
   $data=Join-Path $env:RUNNER_TEMP "overlay-$Label-$name"
   New-Item -ItemType Directory -Force $data | Out-Null
-  $all=@{mode='efficient';power='always';compare=$true;split=50;indicator=$true;players=$true;upscale=$true;frames=1}+$options
+  $all=@{mode='efficient';power='always';compare=$true;split=50;indicator=$true;players=$true;upscale=$true;frames=1;fgEngine='lsfg'}
+  foreach($key in $options.Keys){$all[$key]=$options[$key]}
   $all | ConvertTo-Json | Set-Content "$data/settings.json"
   $env:FR_TEST_DATA=$data
   if($Cover){[Win]::Cover()}
@@ -75,7 +81,9 @@ function Check($name,$options,[switch]$Cover,[switch]$Settings,$expect){
 Check plain @{} -expect 'picture=shown '
 Check covered @{} -Cover -expect 'picture=shown '
 Check settings @{} -Settings -expect 'picture=shown under settings'
-Check generation @{frames=3;fgEngine='lsfg'} -expect 'picture=shown '
-Check generation-only @{frames=3;upscale=$false} -expect 'picture=shown '
+# A small, slow video leaves time to generate frames in software.
+Open "$page#slow"
+Check generation @{frames=3;upscale=$false} -expect 'picture=shown .* \d+ / (1[2-9]|2\d|3\d) fps'
+Check generation-upscaling @{frames=3} -expect 'picture=shown '
 Get-Process chrome -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 if($failed -and -not $ReportOnly){throw "$failed overlay checks failed"}

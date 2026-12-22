@@ -4,8 +4,10 @@
 <aside>Recommended list with still text that must be ignored. Recommended list with still text that must be ignored. Recommended list with still text.</aside><p>Video title and description text below the player.</p>
 <script>
 const c=document.createElement('canvas');c.width=640;c.height=360;const g=c.getContext('2d');let t=0;
-setInterval(()=>{t++;for(let y=0;y<360;y+=20)for(let x=0;x<640;x+=20){g.fillStyle=`hsl(${x/2+t*4} 60% ${30+20*Math.sin((x+y+t*12)/60)}%)`;g.fillRect(x,y,20,20);}},33);
-const v=document.querySelector('video');v.srcObject=c.captureStream(30);v.play();
+const slow=location.hash==='#slow';
+if(slow)document.querySelector('video').style.cssText='width:320px;height:180px';
+setInterval(()=>{t++;for(let y=0;y<360;y+=20)for(let x=0;x<640;x+=20){g.fillStyle=`hsl(${x/2+t*4} 60% ${30+20*Math.sin((x+y+t*12)/60)}%)`;g.fillRect(x,y,20,20);}},slow?125:33);
+const v=document.querySelector('video');v.srcObject=c.captureStream();v.play();
 setInterval(()=>{const r=v.getBoundingClientRect(),d=devicePixelRatio,b=(outerWidth-innerWidth)/2;
 document.title=`FRTEST ${Math.round((screenX+b+r.left)*d)} ${Math.round((screenY+outerHeight-innerHeight-b+r.top)*d)} ${Math.round(r.width*d)} ${Math.round(r.height*d)} END`;},500);
 </script>

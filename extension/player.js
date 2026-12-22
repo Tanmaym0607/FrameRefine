@@ -100,7 +100,8 @@
         measured=measured?.82*measured+.18*(now-start):now-start;
         indicator.update(settings,level,rates);
         send('shown');
-        if(now-lastReport<1000)return;
+        // A gap in playback clears the interval while this frame is in flight.
+        if(!lastReport || now-lastReport<1000)return;
         const rendered=Math.round((engine.submitted-prevCount)*1000/(now-lastReport));
         const fps=Math.round(1000/interval);
         rates={fps,rendered,generating:rate>1.02 && engine.generating && engine.extra>prevExtra && rendered>fps};

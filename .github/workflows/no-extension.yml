@@ -28,7 +28,7 @@ jobs:
       - name: Previous version
         if: always()
         run: |
-          git worktree add ../old 91848366
+          git worktree add ../old 9184836
           foreach($f in 'PlayerCapture','BrowserVideo'){$p="../old/desktop/$f.cs";(Get-Content $p -Raw).Replace('DriverType.Hardware','DriverType.Warp') | Set-Content $p}
           $p='../old/desktop/Players.cs'
           (Get-Content $p -Raw).Replace('Path.Combine(Bridge.Folder,"Renderer"))','Path.Combine(Bridge.Folder,"Renderer"),new CoreWebView2EnvironmentOptions(Environment.GetEnvironmentVariable("FR_TEST_BROWSER")))') | Set-Content $p

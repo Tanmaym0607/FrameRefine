@@ -37,7 +37,7 @@ globalThis.FrameRefineIndicator = class {
     const label=parts.join(' · ');
     if(this.mode.data!==label)this.mode.data=label;
     // Active LSFG draws the same pair itself, on the final output.
-    const pair=(settings.showFps??settings.indicator) && !settings.lsfgActive && rates?.fps>0
+    const pair=(settings.showFps??settings.indicator) && !settings.lsfgActive && rates?.fps>0 && rates.rendered>0
       ? rates.fps+' / '+rates.rendered : '';
     if(counter.textContent!==pair)counter.textContent=pair;
     if(label)this.place(badge,cropX,cropY,false);else badge.remove();
