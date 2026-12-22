@@ -229,6 +229,14 @@ sealed class PlayerCapture : IDisposable
                 }finally{context.Unmap(readback,0);}
                 notify(time,half,factor);
     }
+    // The graphics card was switched off or reset. No more frames arrive then,
+    // which looks the same as a paused video.
+    public bool Lost {get{
+        // A frame is on its way right now, so nothing is lost.
+        if(!Monitor.TryEnter(gate))return false;
+        try{return !closed && device.DeviceRemovedReason.Failure;}
+        finally{Monitor.Exit(gate);}
+    }}
     public void Dispose()
     {
         lock(gate){if(closed)return;closed=true;}

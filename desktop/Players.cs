@@ -6,6 +6,7 @@ using System.Windows.Threading;
 using System.Windows.Forms;
 using System.Text.Json;
 using System.Linq;
+using Microsoft.Win32;
 using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Web.WebView2.Core;
 using Windows.Media.Control;
@@ -70,7 +71,7 @@ sealed class Players : IDisposable
     // because it receives the original frames before the browser enlarges them.
     PlayerTarget? FindBrowser(PlayerTarget? page)
     {
-        if(page==null || !owner.Enabled && !Holding){DropBrowser();return null;}
+        if(page==null || !owner.Enabled && !Holding && !asking){DropBrowser();return null;}
         owner.Status();
         if(browser!=null && !browser.Matches(page)){
             if(browser.Failure!=null)BrowserFailed(browser.Failure);
@@ -105,7 +106,7 @@ sealed class Players : IDisposable
         if(browser==null && overlay is not {InBrowser:true} && area=="none" && !owner.Enabled)return;
         if(overlay is {Parked:false,Opacity:>.5})lastFailure="";
         string page=lastPage is {} p && browser!=null?$" page {p.Video.Width}x{p.Video.Height}":"";
-        unsaved|=owner.Note(overlay?.Showing??"none",area,$"{browser?.Reason??"no browser video"}{page}{(owner.Settings.Compare?" split":"")}{(owner.Enabled?"":" off")} {lastFailure}".TrimEnd());
+        unsaved|=owner.Note(overlay?.Showing??"none",area,$"{browser?.Reason??"no browser video"}{page}{(owner.Settings.Compare?" split":"")}{(owner.Enabled?"":" off")}{(overlay is {Parked:false,Cover:{Length:>0} above}?" "+above:"")} {lastFailure}".TrimEnd());
         if(unsaved && owner.Status())unsaved=false;
     }
     // The timer below runs four times a second. A window that changes size or
@@ -130,10 +131,53 @@ sealed class Players : IDisposable
             Check(null,EventArgs.Empty);
         }
     }
+    // Plugging in or unplugging can switch the graphics card or the refresh
+    // rate. A capture can then stop without an error, so start it again.
+    bool online;
+    long renewAt;
+    readonly Dispatcher ui=Dispatcher.CurrentDispatcher;
+    void DisplayChanged(object? sender,EventArgs e)=>ui.BeginInvoke(()=>{if(renewAt==0)renewAt=Environment.TickCount64+300;});
+    void Renew()
+    {
+        if(renewAt==0 || Environment.TickCount64<renewAt)return;
+        renewAt=0;
+        DropBrowser();
+        browserFailures=0;
+        browserRetry=retry=0;
+        // A browser picture waits until the video is found again.
+        if(overlay is {Movable:false})Stop();
+    }
+    // Say once for each time on battery why nothing happens, and only over a
+    // video. Finding one needs a capture, so look for ten seconds at a time.
+    bool explain,asking,played;
+    int looks;
+    PlayerTarget? asked;
+    bool PowerPaused=>!owner.Online && owner.Settings is {Power:"ac",Suspended:false} && (owner.Settings.Upscale || owner.Settings.Frames!=1);
+    void Ask(PlayerTarget? page)
+    {
+        asking=false;
+        if(!explain || page==null || !PowerPaused || PlayerTarget.OwnWindowInFront())return;
+        bool plays=BrowserPlaying(page.Name)==true;
+        if(page!=asked || plays && !played)looks=0;
+        asked=page;
+        played=plays;
+        asking=looks++<40;
+    }
+    void Explain(PlayerTarget page)
+    {
+        explain=asking=false;
+        Toast.Say("FrameRefine is paused on battery. Change this in Settings, Power.",page.Video);
+    }
     Options? seenSettings;
     // Show a changed setting, such as the split preview, at once.
     void SettingsChanged()
     {
+        if(online!=owner.Online){
+            online=owner.Online;
+            explain=!online;
+            asked=null;
+            renewAt=Environment.TickCount64+1000;
+        }
         if(ReferenceEquals(seenSettings,owner.Settings))return;
         seenSettings=owner.Settings;
         if(overlay is {Parked:false,Held:false} && owner.Enabled)
@@ -169,7 +213,10 @@ sealed class Players : IDisposable
         selection.PairPressed+=Pair;
         owner.SplitMoved+=split=>overlay?.MoveSplit(split);
         ConnectMedia();
+        online=owner.Online;
+        explain=!online;
         owner.Changed+=SettingsChanged;
+        SystemEvents.DisplaySettingsChanged+=DisplayChanged;
         timer.Tick+=Check;
         timer.Start();
         watch.Tick+=Watch;
@@ -219,11 +266,17 @@ sealed class Players : IDisposable
         if(checking)return;
         checking=true;
         try {
+            Renew();
             var native=owner.NativeBrowser();
             var chosen=owner.Settings.Players?selection.Current:null;
             var page=native==null && chosen==null && owner.Settings.Players?FrontPage():null;
+            Ask(page);
             var next=native ?? chosen ?? FindBrowser(page) ?? (owner.Settings.Players && page==null?
                 PlayerTarget.Find(Playing,owner.BrowserPlaying):null);
+            if(page!=null && explain && PowerPaused && !PlayerTarget.OwnWindowInFront()){
+                if(next!=null || overlay is {InBrowser:true,Parked:false})Explain(page);
+                next=null;
+            }
             owner.NativeCapture=native!=null;
             // Keep the resume shortcut available while a browser video is paused.
             selection.UpdateFocus(native!=null?null:next ?? (page!=null && owner.Settings.Suspended?page:null),
@@ -269,7 +322,7 @@ sealed class Players : IDisposable
                 Trace(reason);
                 Stop();
                 owner.PlayerStatus(new("Unsupported","Player enhancement unavailable"));
-                retry=Environment.TickCount64+(reason.Contains("dimensions changed")?200:1500);
+                retry=Environment.TickCount64+(reason.Contains("dimensions changed") || reason=="Capture device lost"?200:1500);
             }
             overlay?.RefreshPlayback();
         }catch(Exception ex){selection.UpdateFocus(null);Trace(ex.ToString());Stop();retry=Environment.TickCount64+2500;}
@@ -286,7 +339,7 @@ sealed class Players : IDisposable
         surface?.Dispose();
         owner.PlayerStatus(null);
     }
-    public void Dispose(){timer.Stop();watch.Stop();owner.Changed-=SettingsChanged;selection.Dispose();DropBrowser();Stop();}
+    public void Dispose(){timer.Stop();watch.Stop();owner.Changed-=SettingsChanged;SystemEvents.DisplaySettingsChanged-=DisplayChanged;selection.Dispose();DropBrowser();Stop();}
 }
 
 sealed class PlayerOverlay:Form
@@ -301,10 +354,16 @@ sealed class PlayerOverlay:Form
     string? sentHash;
     int frames;
     bool closed,covered,below;
-    string? coveredBy;
+    // The window above the browser that the picture sits under, if any.
+    PlayerTarget.Cover? cover;
+    IntPtr settled;
+    int misplaced;
+    (string Name,string Text) coverInfo;
+    // For browser-status.json. Written once for each window.
+    public string Cover=>cover==null?"":"under "+coverInfo.Text;
     SplitHandle? handle;
     // For browser-status.json.
-    public string Showing=>Parked?"waiting":covered?"hidden behind "+coveredBy:Opacity>.5?(below?"shown under settings":"shown")+(handle!=null?" with divider":""):"preparing";
+    public string Showing=>Parked?"waiting":covered?"hidden behind "+coverInfo.Name:Opacity>.5?(below?"shown under settings":"shown")+(handle!=null?" with divider":""):"preparing";
     readonly bool inBrowser;
     public bool InBrowser=>inBrowser;
     public bool Held {get;private set;}
@@ -349,7 +408,9 @@ sealed class PlayerOverlay:Form
         capture?.Dispose();
         capture=null;
         Parked=Held=covered=false;
-        coveredBy=sentHash=null;
+        sentHash=null;
+        cover=null;
+        misplaced=0;
         stillSettings=null;
         lastFrame=0;
         Target=next;
@@ -503,11 +564,12 @@ sealed class PlayerOverlay:Form
     public void RefreshPlayback()
     {
         if(Parked)return;
+        if(capture?.Lost==true){Failure="Capture device lost";return;}
         if(movedAt!=0){
             if(lastFrame!=0)movedAt=0;
             else if(Environment.TickCount64-movedAt>8000)Failure="The renderer did not start again";
         }
-        // Step aside for menus and dialogs. The capture keeps running below.
+        // Stay below menus, dialogs and other windows over the video.
         // With the FrameRefine window in front, sit directly above the browser.
         if(inBrowser){
             bool own=PlayerTarget.OwnWindowInFront();
@@ -519,8 +581,20 @@ sealed class PlayerOverlay:Form
                 var above=GetWindow(Target.Handle,3);
                 SetWindowPos(Handle,above,0,0,0,0,0x0013);
             }
-            coveredBy=own?null:Target.Covered();
-            if(covered!=(coveredBy!=null)){
+            bool hide=false;
+            if(own)cover=null;
+            else{
+                bool placed=Target.Layer(Handle,handle?.Handle ?? IntPtr.Zero,ref settled,out var now);
+                if(now?.Window!=cover?.Window){
+                    cover=now;
+                    if(now!=null)coverInfo=PlayerTarget.Describe(now);
+                }
+                misplaced=placed || now==null?0:misplaced+1;
+                // The picture could not get below that window. Hide it, unless
+                // the user watches fullscreen and the window may well be empty.
+                hide=misplaced>=2 && (now!.Own || now.Plain && now.Share>.01 || !(Target.Foreground && Players.IsFull(Target)));
+            }
+            if(covered!=hide){
                 covered=!covered;
                 if(covered)Opacity=0;
                 else if(frames>=2)Opacity=.999;
@@ -528,10 +602,13 @@ sealed class PlayerOverlay:Form
             if(Opacity<.5 && !covered && frames==1 && lastFrame!=0 && Environment.TickCount64-heldAt>300 && heldAt!=0){frames=2;Opacity=.999;}
         }
         if(Opacity>.5 && !below && !Target.NativeVideo && !owner.LsfgActive && owner.Settings is {Compare:true,Upscale:true}){
+            bool added=handle==null;
             handle??=new SplitHandle(owner);
             handle.Follow(Bounds);
+            // A new window starts in front of everything.
+            if(added && cover!=null)SetWindowPos(handle.Handle,cover.Window,0,0,0,0,0x0213);
         }else DropHandle();
-        if(Opacity>.5 && Target.Foreground && !owner.LsfgActive && CoveredByPlayer())
+        if(!inBrowser && Opacity>.5 && Target.Foreground && !owner.LsfgActive && CoveredByPlayer())
         {
             SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x0013);
             if(handle!=null)SetWindowPos(handle.Handle,new IntPtr(-1),0,0,0,0,0x0013);
