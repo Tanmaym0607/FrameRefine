@@ -196,6 +196,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.lastGenerated=-Infinity;
     this.start=0;
     this.shown=1;
+    this.splitLate=false;
   }
 
   destroy() {
@@ -479,6 +480,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     if(this.closed || !this.history || !this.current || !this.values[8])return;
     this.values[8]=percent/100;
     this.device.queue.writeBuffer(this.uniform,0,this.values);
+    // During a fast drag the last position can arrive while the GPU is busy.
+    this.splitLate=this.syntheticBusy;
     if(!this.syntheticBusy)this.draw(this.device.createCommandEncoder(),true);
   }
 
@@ -670,7 +673,10 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     if(synthetic){
       this.flying=(this.flying||0)+1;
       this.syntheticBusy=this.flying>1;
-      this.device.queue.onSubmittedWorkDone().then(()=>{this.syntheticBusy=--this.flying>1;});
+      this.device.queue.onSubmittedWorkDone().then(()=>{
+        this.syntheticBusy=--this.flying>1;
+        if(this.splitLate && !this.syntheticBusy)this.setSplit(this.values[8]*100);
+      });
     }else{
       this.busy=true;
       this.pending=(this.pending||0)+1;
