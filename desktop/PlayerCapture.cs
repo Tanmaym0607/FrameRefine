@@ -42,11 +42,13 @@ sealed class PlayerCapture : IDisposable
     {
         public readonly Texture Full=full;
         public Texture? Small;
+        // 10-bit HDR, made instead of the full copy when nothing needs more.
+        public Texture? Packed;
         public readonly AutoResetEvent Done=new(false);
         public long Time,Started;
         // Half: only the small copy was made.
-        public bool Inspect,Half;
-        public void Dispose(){Full.Dispose();Small?.Dispose();Done.Dispose();}
+        public bool Inspect,Half,Pack,Early;
+        public void Dispose(){Full.Dispose();Small?.Dispose();Packed?.Dispose();Done.Dispose();}
     }
     public const int Slots=3;
     readonly Shot[] shots=new Shot[3];
@@ -59,12 +61,17 @@ sealed class PlayerCapture : IDisposable
     int usedSlots;
     readonly long[] sentAt=new long[Slots];
     readonly HdrPacker? packer;
+    volatile bool packing;
     readonly ID3D11DeviceContext3? signals;
     readonly Texture? mipSource;
     readonly ID3D11ShaderResourceView? mipView;
     readonly Box crop;
     readonly IntPtr output;
     readonly int width,height,bpp,slotBytes;
+    // Rows start at a multiple of 256 bytes, so that the page can hand a slot to
+    // the GPU in one piece. player.js expects the same.
+    static int Pitch(int bytes)=>(bytes+255)/256*256;
+    public static int SlotBytes(int width,int height,bool hdr)=>checked(Pitch(width*(hdr?8:4))*height);
     public readonly record struct Delivery(long Time,bool Half,double Factor,int Slot,int Lost,bool Packed);
     readonly Action<Delivery> notify;
     readonly bool native,browser;
@@ -78,7 +85,32 @@ sealed class PlayerCapture : IDisposable
     volatile bool closed;
     ulong signature,lastHash;
     // Counters for browser-status.json, since the last Report().
-    int arrived,same,delivered,dropped;
+    int arrived,same,delivered,dropped,twins;
+    // Windows can report a picture and, one refresh later, the same moment again
+    // with a small change, such as the page's own controls. Such a twin is no
+    // motion: it comes early and changes much less than a new picture does.
+    uint[] samples=[];
+    double change=-1;
+    readonly double[] gaps=new double[31];
+    int gapCount;
+    long previous,kept;
+    double usual;
+    bool Early(long time)
+    {
+        double gap=(time-previous)/1000.0;
+        previous=time;
+        if(gap is >0 and <200){
+            gaps[gapCount++%gaps.Length]=gap;
+            if(gapCount%8==0 && gapCount>=16){
+                var sorted=gaps[..Math.Min(gapCount,gaps.Length)];
+                Array.Sort(sorted);
+                usual=sorted[sorted.Length*7/10];
+            }
+        }
+        if(usual>0 && time-kept<usual*550 && time>kept)return true;
+        kept=time;
+        return false;
+    }
     double readMs,returnMs;
     long reported=Stopwatch.GetTimestamp();
     string adapter="";
@@ -90,8 +122,8 @@ sealed class PlayerCapture : IDisposable
         lock(slotGate){
             double seconds=Math.Max(.001,Since(reported)/1000);
             reported=Stopwatch.GetTimestamp();
-            string text=FormattableString.Invariant($"arrived {arrived/seconds:0.0}/s, same {same/seconds:0.0}/s, delivered {delivered/seconds:0.0}/s, lost {dropped/seconds:0.0}/s, read {readMs/Math.Max(1,delivered):0.0} ms, page {returnMs/Math.Max(1,delivered):0.0} ms, {width}x{height} {(packer!=null?"10-bit":bpp==8?"16-bit":"8-bit")}{(reduced?" half":"")} from {adapter}");
-            arrived=same=delivered=dropped=0;
+            string text=FormattableString.Invariant($"arrived {arrived/seconds:0.0}/s, same {same/seconds:0.0}/s, twins {twins/seconds:0.0}/s, usual gap {usual:0.0} ms, delivered {delivered/seconds:0.0}/s, lost {dropped/seconds:0.0}/s, read {readMs/Math.Max(1,delivered):0.0} ms, page {returnMs/Math.Max(1,delivered):0.0} ms, {width}x{height} {(packing?"10-bit":bpp==8?"16-bit":"8-bit")}{(reduced?" half":"")} from {adapter}");
+            arrived=same=delivered=dropped=twins=0;
             readMs=returnMs=0;
             return text;
         }
@@ -111,7 +143,7 @@ sealed class PlayerCapture : IDisposable
         width=target.Video.Width;
         height=target.Video.Height;
         bpp=target.Hdr?8:4;
-        slotBytes=checked(width*height*bpp);
+        slotBytes=SlotBytes(width,height,target.Hdr);
         var interop=GraphicsCaptureItem.As<CaptureInterop>();
         var pointer=interop.CreateForWindow(target.Handle,ItemId);
         GraphicsCaptureItem item;
@@ -133,17 +165,23 @@ sealed class PlayerCapture : IDisposable
             // The copy must not wait behind a long shader on the same GPU.
             try{dxgi.GPUThreadPriority=7;}catch(Exception e){Players.Trace("Capture priority "+e.Message);}
             signals=context.QueryInterfaceOrNull<ID3D11DeviceContext3>();
-            // Native HDR video is 10-bit PQ already. Send it that way instead of as
-            // half floats, which take twice the bandwidth at every step.
-            if(native && target.Hdr)
+            // HDR video is 10-bit PQ already. Send it that way instead of as half
+            // floats, which take twice the bandwidth at every step. Upscaling a
+            // browser picture needs finer steps to find its original size.
+            if(target.Hdr && (native || browser))
                 try{packer=new HdrPacker(device,context,width,height);}
                 catch(Exception e){Players.Trace("HDR packing unavailable "+e.Message);}
             var desc=new Texture2DDescription {
                 Width=(uint)width,Height=(uint)height,MipLevels=1,ArraySize=1,
-                Format=packer!=null?Format.R10G10B10A2_UNorm:target.Hdr?Format.R16G16B16A16_Float:Format.B8G8R8A8_UNorm,
+                Format=packer!=null && native?Format.R10G10B10A2_UNorm:target.Hdr?Format.R16G16B16A16_Float:Format.B8G8R8A8_UNorm,
                 Usage=ResourceUsage.Staging,CPUAccessFlags=CpuAccessFlags.Read,SampleDescription=new SampleDescription(1,0)
             };
             for(int i=0;i<shots.Length;i++)free.Enqueue(shots[i]=new Shot(device.CreateTexture2D(desc)));
+            if(packer!=null && !native){
+                var packed=desc;
+                packed.Format=Format.R10G10B10A2_UNorm;
+                foreach(var shot in shots)shot.Packed=device.CreateTexture2D(packed);
+            }
             // A browser picture always goes at full size. See Deliver.
             if(!native && !browser && width>=1600 && height>=900 && width%2==0 && height%2==0){
                 desc.Width/=2;desc.Height/=2;
@@ -240,10 +278,11 @@ sealed class PlayerCapture : IDisposable
                     if(queued.Last==null)return;
                     shot=queued.Last.Value;
                     queued.RemoveLast();
-                    unseen++;
+                    if(!shot.Early)unseen++;
                 }
                 shot.Time=frame.SystemRelativeTime.Ticks/10;
                 shot.Started=Stopwatch.GetTimestamp();
+                shot.Early=Early(shot.Time);
                 Copy(input,shot);
                 queued.AddLast(shot);
                 work.Set();
@@ -258,9 +297,11 @@ sealed class PlayerCapture : IDisposable
         if(!allowReduction){reduced=false;factor=1;inspected=0;}
         shot.Inspect=allowReduction && inspected++%90==0;
         shot.Half=!shot.Inspect && reduced && shot.Small!=null;
-        if(packer!=null){
-            packer.Pack(input,crop);
-            context.CopyResource(shot.Full,packer.Result);
+        shot.Pack=packer!=null && (native || !allowReduction);
+        packing=shot.Pack;
+        if(shot.Pack){
+            packer!.Pack(input,crop);
+            context.CopyResource(shot.Packed??shot.Full,packer.Result);
         }else if(!shot.Half)context.CopySubresourceRegion(shot.Full,0,0,0,0,input,0,crop);
         if(shot.Small!=null && (shot.Inspect || shot.Half)){
             context.CopySubresourceRegion(mipSource!,0,0,0,0,input,0,crop);
@@ -286,7 +327,18 @@ sealed class PlayerCapture : IDisposable
                 try {
                     // Without the event, Map below waits for the GPU instead.
                     if(signals!=null)shot.Done.WaitOne(200);
-                    Deliver(shot);
+                    if(!Deliver(shot,shot.Early)){
+                        // A twin only counts when no other picture follows it, for
+                        // example the last one before a pause.
+                        bool followed;
+                        lock(gate)followed=queued.First!=null;
+                        if(!followed){
+                            work.WaitOne((int)Math.Clamp(usual*1.3,8,60));
+                            lock(gate)followed=queued.First!=null;
+                        }
+                        if(followed)Interlocked.Increment(ref twins);
+                        else if(!closed)Deliver(shot,false);
+                    }
                 }catch(Exception ex){if(!closed)error(ex.Message);}
                 lock(gate)free.Enqueue(shot);
             }
@@ -299,7 +351,8 @@ sealed class PlayerCapture : IDisposable
     }
     void Unmap(Texture texture){lock(gate)context.Unmap(texture,0);}
 
-    unsafe void Deliver(Shot shot)
+    // Returns false for a twin, without sending it.
+    unsafe bool Deliver(Shot shot,bool doubtful)
     {
         bool half=shot.Half;
         if(shot.Inspect){
@@ -315,8 +368,8 @@ sealed class PlayerCapture : IDisposable
             half=reduced=shot.Small!=null && factor>=2;
         }
         double scale=factor;
-        var readback=half?shot.Small!:shot.Full;
-        int size=packer!=null?4:bpp;
+        var readback=half?shot.Small!:shot.Pack?shot.Packed??shot.Full:shot.Full;
+        int size=shot.Pack?4:bpp;
         var mapped=Map(readback);
         int rows=half?height/2:height,columns=half?width/2:width;
         int slot;
@@ -324,27 +377,46 @@ sealed class PlayerCapture : IDisposable
             // Detect duplicate compositor frames and paused playback
             // before touching the large buffer shared with WebView2.
             ulong hash=14695981039346656037;
+            int needed=((rows+11)/17)*((columns+15)/23),at=0,changed=0;
+            bool known=samples.Length==needed;
+            if(!known)samples=new uint[needed];
+            if(doubtful && known && change>.02){
+                for(int y=5;y<rows;y+=17){
+                    byte* src=(byte*)mapped.DataPointer+y*mapped.RowPitch;
+                    for(int x=7;x<columns;x+=23)if(samples[at++]!=*(uint*)(src+x*size))changed++;
+                }
+                if(changed>0 && changed<.25*change*needed)return false;
+                at=changed=0;
+            }
             for(int y=5;y<rows;y+=17){
                 byte* src=(byte*)mapped.DataPointer+y*mapped.RowPitch;
-                for(int x=7;x<columns;x+=23)
-                    hash=(hash^*(uint*)(src+x*size))*1099511628211;
+                for(int x=7;x<columns;x+=23){
+                    uint value=*(uint*)(src+x*size);
+                    if(samples[at]!=value)changed++;
+                    samples[at++]=value;
+                    hash=(hash^value)*1099511628211;
+                }
+            }
+            if(known && changed>0 && !doubtful){
+                double share=changed/(double)needed;
+                change=change<0?share:.9*change+.1*share;
             }
             bool fresh=lastHash!=hash;
             lastHash=hash;
             news=.95*news+(fresh?.05:0);
-            if(signature==hash){Interlocked.Increment(ref same);return;}
+            if(signature==hash){Interlocked.Increment(ref same);return true;}
             while((slot=Take())<0){
                 // Every slot is still with the page. Move on to a newer picture.
-                lock(gate)if(queued.Count>0){if(fresh)lost++;return;}
-                if(closed)return;
+                lock(gate)if(queued.Count>0){if(fresh)lost++;return true;}
+                if(closed)return true;
                 returned.WaitOne(20);
             }
             signature=hash;
-            int bytes=columns*size;
+            int bytes=columns*size,pitch=Pitch(bytes);
             byte* target=(byte*)output+(long)slot*slotBytes;
-            if(mapped.RowPitch==bytes)Buffer.MemoryCopy((void*)mapped.DataPointer,target,(long)bytes*rows,(long)bytes*rows);
+            if(mapped.RowPitch==pitch)Buffer.MemoryCopy((void*)mapped.DataPointer,target,(long)pitch*rows,(long)pitch*rows);
             else for(int y=0;y<rows;y++)
-                Buffer.MemoryCopy((byte*)mapped.DataPointer+y*mapped.RowPitch,target+(long)y*bytes,bytes,bytes);
+                Buffer.MemoryCopy((byte*)mapped.DataPointer+y*mapped.RowPitch,target+(long)y*pitch,bytes,bytes);
         }finally{Unmap(readback);}
         int gone;
         lock(gate){gone=lost+(int)Math.Round(unseen*news);lost=unseen=0;}
@@ -354,7 +426,8 @@ sealed class PlayerCapture : IDisposable
             readMs+=Since(shot.Started);
             sentAt[slot]=Stopwatch.GetTimestamp();
         }
-        notify(new(shot.Time,half,scale,slot,gone,packer!=null));
+        notify(new(shot.Time,half,scale,slot,gone,shot.Pack));
+        return true;
     }
     int Take()
     {

@@ -27,6 +27,16 @@ const dir=process.argv[3] || path.join(__dirname,'../extension');
   }
   // Without the extension, from a browser window.
   assert.ok((await run({dir,browser:true,native:null,gpu:14,transfer:15})).source>58.5);
+  // Frame generation alone, 2x, with times measured on an RTX 5060 laptop. One
+  // 2560 x 1600 HDR picture took 28 ms through writeTexture, so 72 / 33 was on
+  // screen. Upload buffers take 2.6 ms, as 10-bit. Some updates of the window
+  // show the same video frame again and must not count as motion.
+  for(const [width,height,slow,fast,transfer] of [[1774,996,12,1.2,2],[2560,1600,28,2.6,4]])for(const frames of [2,0])for(const twins of [0,.2]){
+    const r=await run({dir,browser:true,native:null,upscale:false,frames,target:120,width,height,gpu:2,transfer,twins,slow,fast,packed:true});
+    const name=`${width} x ${height}, frames ${frames}, twins ${twins}: `;
+    assert.ok(r.source>58.5 && r.screen>117,name+r.source.toFixed(1)+' real, '+r.screen.toFixed(1)+' shown');
+    assert.ok(Math.abs(r.counter-60)<=2 && !r.relief && !r.stale,name+'counter '+r.counter+', saving '+r.relief);
+  }
   // A GPU that needs 20 ms gives about 50, not 30, and generates nothing.
   for(const transfer of [3,15]){
     const slow=await run({dir,gpu:20,transfer});

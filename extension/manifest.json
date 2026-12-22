@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "FrameRefine AI Upscaler",
   "description": "Enhance compatible video locally with WebGPU, adaptive super resolution and motion interpolation.",
-  "version": "1.14.3",
+  "version": "1.14.4",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAkbmDFQufG78MapC9yqjdcBtgs7fDHh0L3cl6TkOsFAiiMgiszmwEfkGOoD06JKwkNjoMdxOvLj5H0M9j/caGrIYX4HIJhNuAgH8+OGRk7vR+2gqZjDd9tuz+Qiz9gABdOW5vDrYoGEJ4xQfGY+BY3OP6hwpzQaCsQ+z5ckbrx6b3I5mLN6pGSzrpIMGgZpaztuiN8PuMihNBek7Kt49iHbA8sa/sdEWM5HGfNmgCSqHzFpbVRQ2qE7X+ONZIjUJBLM/I6FisIFQ7pNmGpuA44n1bevXnjYc4FHuMhvxQtDhpdX6lcR+qdqt99pHohOqHG83R+xALj4FmubrrjTuW8wIDAQAB",
   "icons": {"16":"16.png","48":"48.png","128":"128.png"},
   "permissions": ["nativeMessaging","scripting"],

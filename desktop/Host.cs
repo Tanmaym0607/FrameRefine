@@ -319,7 +319,19 @@ sealed class Coordinator
     long statusAt;
     public string CaptureStatus {get;set;}="";
     // Where frames go on the way from the capture to the display, once a second.
-    public string Pipeline {get;set;}="";
+    // The latest timings, oldest first, so that a full screen session can still be
+    // read after leaving it.
+    readonly Queue<string> timings=new();
+    string pipeline="";
+    public string Pipeline {
+        get=>pipeline;
+        set{
+            pipeline=value;
+            if(value=="")return;
+            timings.Enqueue(DateTime.Now.ToString("HH:mm:ss ")+value);
+            while(timings.Count>30)timings.Dequeue();
+        }
+    }
     // The latest changes of the browser picture, oldest first.
     public sealed record Step(string Time,string Picture,string Area,string Reason);
     readonly Queue<Step> history=new();
@@ -341,7 +353,7 @@ sealed class Coordinator
                 Enabled,Settings.Suspended,Settings.Power,Online,browsers=clients.Values.Select(r=>new{
                     r.Browser,r.Score,r.Reported,inUse=InUse(r),r.Scaled,window=r.Window!=IntPtr.Zero,age=Environment.TickCount64-r.At,
                     r.Stats?.State,r.Stats?.Reason,r.Stats?.Client,r.Stats?.Source,r.Stats?.Output,r.Stats?.Mode,r.Stats?.Path,r.Stats?.Fps,r.Stats?.Rendered,r.Stats?.Ms,r.Stats?.Refresh,r.Stats?.Timing}),
-                history
+                history,timings
             },Bridge.Json));
             return true;
         }catch(Exception e) when(e is IOException or UnauthorizedAccessException){return false;}

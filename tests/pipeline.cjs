@@ -5,7 +5,7 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const turn=()=>new Promise(r=>setImmediate(r));
 const texture=()=>({createView(){return{}},destroy(){}});
 
-function world({dir,hz,gpu,extra,draw,transfer}){
+function world({dir,hz,gpu,extra,draw,transfer,slow=transfer*.1,fast=transfer*.1}){
   const w={main:0,free:0,raf:[],renders:[],pictures:[],source:0,shownSource:0,upload(){}};
   let events=[],order=0,work=0,drew=false;
   w.at=(time,run)=>{events.push({time,run,order:order++});};
@@ -27,21 +27,22 @@ function world({dir,hz,gpu,extra,draw,transfer}){
   };
   const any=()=>new Proxy(function(){},{get:(t,k)=>k===Symbol.toPrimitive?()=>0:k==='then'?undefined:any(),apply:()=>any()});
   const device={limits:{maxTextureDimension2D:16384},features:new Set(),lost:new Promise(()=>{}),destroy(){},
-    createTexture:texture,createBuffer:()=>({destroy(){}}),createSampler:()=>({}),createShaderModule:()=>({}),
+    createTexture:texture,createBuffer:()=>({destroy(){},unmap(){},getMappedRange:()=>new ArrayBuffer(0),mapAsync:()=>new Promise(r=>w.at(w.free+.3,()=>r()))}),createSampler:()=>({}),createShaderModule:()=>({}),
     createBindGroup:()=>({}),createComputePipelineAsync:async()=>any(),createRenderPipelineAsync:async()=>any(),
     importExternalTexture:()=>({}),
     createCommandEncoder:()=>{
       let passes=0;
       const pass={setPipeline(){},setBindGroup(){},dispatchWorkgroups(){passes++;},draw(){},end(){}};
-      return {beginComputePass:()=>pass,beginRenderPass:()=>pass,finish:()=>passes};
+      return {copyBufferToTexture(){passes=-1;},beginComputePass:()=>pass,beginRenderPass:()=>pass,finish:()=>passes};
     },
     // One queue, in order. A submission is priced by what it holds.
     queue:{writeBuffer(){},
       writeTexture(_,memory,layout){
         // Copies on the page's thread, then again on the GPU's own queue.
-        w.main+=transfer*.5;work+=transfer*.1;w.upload(layout);
+        w.main+=transfer*.5;work+=slow;w.upload(layout);
       },
       submit([passes]){
+        if(passes<0){w.main+=transfer*.5;work+=fast;return;}
         const real=passes>3;
         w.free=Math.max(w.free,w.main)+(real?gpu*(w.engine.views>1?extra:1):draw)+work;work=0;
         if(real)w.renders.push(w.main);
@@ -57,10 +58,13 @@ function world({dir,hz,gpu,extra,draw,transfer}){
     localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},addEventListener(){},
     matchMedia:()=>({matches:true,addEventListener(){}}),navigator:{gpu:{
       getPreferredCanvasFormat:()=>'bgra8unorm',requestAdapter:async()=>({info:{vendor:'model'},features:new Set(),requestDevice:async()=>device})}},
-    GPUTextureUsage:{COPY_DST:2,TEXTURE_BINDING:4,STORAGE_BINDING:8,COPY_SRC:1},GPUBufferUsage:{UNIFORM:64,COPY_DST:8,STORAGE:128},
+    GPUTextureUsage:{COPY_DST:2,TEXTURE_BINDING:4,STORAGE_BINDING:8,COPY_SRC:1},GPUBufferUsage:{UNIFORM:64,COPY_DST:8,STORAGE:128,MAP_WRITE:2,COPY_SRC:4},GPUMapMode:{WRITE:2},
     FrameRefineIndicator:class{constructor(){this.counter={remove(){}};}update(){}remove(){}}};
   scope.window=scope.globalThis=scope;
   vm.createContext(scope);
+  // Notes which slot goes to the GPU instead of copying it.
+  w.fill=layout=>w.upload(layout);
+  vm.runInContext('globalThis.Uint8Array=class extends Uint8Array{subarray(offset){return {offset};}set(v,at){if(v.offset===undefined)super.set(v,at);else fill(v);}}',Object.assign(scope,{fill:v=>w.fill(v)}));
   w.load=name=>vm.runInContext(fs.readFileSync(path.join(dir,name),'utf8'),scope,{filename:name});
   for(const name of ['models.js','shaders.js','engine.js','restore.js'])w.load(name);
   vm.runInContext('globalThis.Engine=FrameRefineEngine',scope);
@@ -70,7 +74,9 @@ function world({dir,hz,gpu,extra,draw,transfer}){
   w.result=(end,seconds,report)=>{
     const from=end-(seconds-2)*1000,span=(end-from)/1000;
     const refresh=new Set(w.pictures.filter(t=>t>=from && t<end).map(t=>Math.ceil(t*hz/1000)));
-    return {source:w.renders.filter(t=>t>=from).length/span,screen:refresh.size/span,counter:report.fps,counted:report.rendered,
+    const times=[...refresh].sort((a,b)=>a-b),steps=times.slice(1).map((t,i)=>(t-times[i])*1000/hz);
+    const mean=steps.reduce((a,b)=>a+b,0)/steps.length;
+    return {uneven:Math.sqrt(steps.reduce((a,b)=>a+(b-mean)**2,0)/steps.length),source:w.renders.filter(t=>t>=from).length/span,screen:refresh.size/span,counter:report.fps,counted:report.rendered,
       views:w.engine.views,relief:w.engine.relief,ms:report.ms,report};
   };
   return w;
@@ -83,11 +89,11 @@ const options=(target,frames,rest)=>({preset:'detail',compare:false,split:50,ind
 // it on the GPU (.1). shared: capture and rendering use the same GPU.
 async function run({dir=path.join(__dirname,'../extension'),source=60,hz=165,target=90,frames=0,gpu=8,draw=1,transfer=8,
     width=2560,height=1440,native=[2560,1440],browser=false,hdr=true,upscale=true,mode='aggressive',shared=false,
-    extra=1.7,seconds=6,start=100}={}){
-  const w=world({dir,hz,gpu,extra,draw,transfer});
+    extra=1.7,seconds=6,start=100,twins=0,twinGuard=true,packed=false,slow,fast}={}){
+  const w=world({dir,hz,gpu,extra,draw,transfer,slow,fast});
   const listeners={},sent=[],intervals=[];
   const legacy=!/slot/.test(fs.readFileSync(path.join(dir,'player.js'),'utf8'));
-  const slots=legacy?1:3,size=width*height*(hdr?8:4);
+  const slots=legacy?1:3,size=Math.ceil(width*(hdr?8:4)/(legacy?1:256))*(legacy?1:256)*height;
   Object.assign(w.scope,{setInterval:(f,ms)=>intervals.push([f,ms]),document:{querySelector:()=>canvas},
     chrome:{webview:{postMessage:m=>{sent.push(m);toHost(m);},addEventListener:(name,f)=>listeners[name]=f}}});
   const canvas=w.canvas();
@@ -100,7 +106,7 @@ async function run({dir=path.join(__dirname,'../extension'),source=60,hz=165,tar
   const settings=options(target,frames,{mode,upscale});
   function send(when,index,time,slot){
     slotOwner[slot]=index;
-    const data={timestamp:time*1000,settings:{...settings},half:false,factor:1};
+    const data={timestamp:time*1000,settings:{...settings},half:false,factor:1,packed:hdr && !legacy && packed};
     if(!legacy)Object.assign(data,{slot,lost});
     lost=0;
     w.at(when+1,async()=>{showing=index;await listeners.message({data});});
@@ -108,7 +114,22 @@ async function run({dir=path.join(__dirname,'../extension'),source=60,hz=165,tar
   // The GPU copies the picture, then the CPU reads it into shared memory.
   const read=now=>Math.max(now,hostFree,shared?w.free:0)+transfer*.4;
   const queue=[];
+  // PlayerCapture.Early: a second update for the same video frame. The real one
+  // compares the pictures as well.
+  const gaps=[];
+  let previous=0,kept=-1e9,usual=0,gapCount=0;
+  function early(time){
+    const gap=time-previous;previous=time;
+    if(gap>0 && gap<200){
+      gaps[gapCount++%31]=gap;
+      if(gapCount%8===0 && gapCount>=16)usual=[...gaps].sort((a,b)=>a-b)[Math.floor(gaps.length*.7)];
+    }
+    if(usual && time-kept<usual*.55)return true;
+    kept=time;
+    return false;
+  }
   function capture(index,time,now){
+    if(early(time) && twinGuard && index%1)return;
     if(legacy){
       if(pending){waiting=[index,time];return;}
       pending=true;waiting=null;
@@ -152,7 +173,9 @@ async function run({dir=path.join(__dirname,'../extension'),source=60,hz=165,tar
   for(let v=1;v*tick<end;v++){
     const now=v*tick;
     // The browser puts a new source frame on the first refresh after it is due.
-    if(now>=start+n*1000/source){const index=++n;w.at(now+.2,()=>capture(index,now,now+.2));}
+    if(now>=start+n*1000/source){const index=++n;w.at(now+.2,()=>capture(index,now,now+.2));
+      // The window changes once more a refresh later, for this share of frames.
+      if(twins && Math.floor(index*twins)>Math.floor((index-1)*twins))w.at(now+tick+.2,()=>capture(index+.5,now+tick,now+tick+.2));}
     await w.pump(now);
     await w.frame(now);
   }

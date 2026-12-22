@@ -483,7 +483,7 @@ sealed class PlayerOverlay:Form
                     int width=Target.Video.Width,height=Target.Video.Height;
                     // The page that used the old one is gone.
                     buffer?.Dispose();
-                    buffer=core.Environment.CreateSharedBuffer(checked((ulong)width*(ulong)height*(Target.Hdr?8UL:4UL)*PlayerCapture.Slots));
+                    buffer=core.Environment.CreateSharedBuffer((ulong)PlayerCapture.SlotBytes(width,height,Target.Hdr)*PlayerCapture.Slots);
                     core.PostSharedBufferToScript(buffer,CoreWebView2SharedBufferAccess.ReadOnly,
                         JsonSerializer.Serialize(new {width,height,hdr=Target.Hdr,white=Target.WhiteScale,nativeWidth=Target.InputWidth,nativeHeight=Target.InputHeight,browser=inBrowser}));
                     break;
