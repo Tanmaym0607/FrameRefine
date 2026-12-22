@@ -17,6 +17,8 @@ public static class Win{
  static Clear form;
  // A see-through window over the whole screen, like a graphics driver overlay.
  public static void Cover(){var t=new Thread(()=>{form=new Clear();Application.Run(form);});t.SetApartmentState(ApartmentState.STA);t.IsBackground=true;t.Start();Thread.Sleep(1500);}
+ public static string State(){return form==null?"missing":form.IsHandleCreated&&form.Visible?"visible "+GetWindowLong(form.Handle,-20).ToString("x"):"hidden";}
+ [DllImport("user32.dll")]static extern int GetWindowLong(IntPtr h,int i);
  public static void Uncover(){if(form!=null)form.Invoke(new Action(()=>form.Close()));form=null;}
 }
 '@
@@ -54,7 +56,7 @@ function Check($name,$options,[switch]$Cover,[switch]$Settings,$expect){
   foreach($key in $options.Keys){$all[$key]=$options[$key]}
   $all | ConvertTo-Json | Set-Content "$data/settings.json"
   $env:FR_TEST_DATA=$data
-  if($Cover){[Win]::Cover()}
+  if($Cover){[Win]::Cover();"$name cover window: $([Win]::State())"}
   $process=Start-Process $App -ArgumentList '--tray' -PassThru
   Front
   Start-Sleep 25
