@@ -79,7 +79,7 @@ sealed unsafe class VideoLocator
         bool fast=Environment.TickCount64<hurry;
         if(Current==null && carry>0){
             carry--;
-            if(Recall(screen) is {} back){
+            if(Recall(screen) is {} back && (screen || !Whole(back))){
                 stable=Near(back,candidate,3)?stable+1:0;
                 candidate=back;
                 if(stable>=1){
@@ -122,6 +122,8 @@ sealed unsafe class VideoLocator
         if(ticks<(fast || carry>0?3:6))return Current;
         quality=0;
         var found=Find(playing || fast || carry>0);
+        // The page is back, but its window still shows the fullscreen picture.
+        if(!screen && carry>0 && found is {} all && Whole(all))found=null;
         if(screen && found is {} odd && (Uneven(odd) || carry>32 && !Middle(odd) && odd.Width<width-4))found=null;
         if(fast && !playing && found==null && Current==null)found=FindStill();
         // Slides, test patterns and talks can hold one picture for minutes. Once
@@ -276,6 +278,20 @@ sealed unsafe class VideoLocator
         x+=x&1;y+=y&1;
         return Rectangle.FromLTRB(x,y,width-x,height-y);
     }
+    bool Outlined(Rectangle r)
+    {
+        int held=0,open=0;
+        for(int side=0;side<4;side++){
+            int line=side switch{0=>r.Left,1=>r.Top,2=>r.Right,_=>r.Bottom};
+            int inner=side<2?line+1:line-2, outer=side<2?line-2:line+1;
+            if(outer<0 || outer>=Limit(side))continue;
+            open++;
+            int from=side%2==0?r.Top:r.Left,to=side%2==0?r.Bottom:r.Right;
+            if(Step(side,inner,outer,from,to)>=.45 && Flat(side,outer,from,to))held++;
+        }
+        return open>1 && held>=Math.Min(open,3);
+    }
+    bool Whole(Rectangle r)=>r.Width>=width*.96 && r.Height>=height*.96;
     bool Middle(Rectangle r)=>(r.Left>4 || r.Top>4) && Math.Abs(r.Left-(width-r.Right))<=4 && Math.Abs(r.Top-(height-r.Bottom))<=4;
     // The remembered video in a window of another size.
     Rectangle? Recall(bool screen)
@@ -302,7 +318,7 @@ sealed unsafe class VideoLocator
         if(best!=null)return best;
         // A playing video looks different by now. Its old place still counts
         // while its edges show there, and so does its shape between black bars.
-        if(before is {} b && Moves(b) && InPlace(b))return b;
+        if(before is {} b && Moves(b) && Outlined(b))return b;
         if(fitted is {} f && (f.Left>4 || f.Top>4) && Moves(f) && Framed(f))return f;
         // Look for the still picture in the page. This takes a moment. A window
         // that just changed still shows the old layout for a few checks.
@@ -390,7 +406,7 @@ sealed unsafe class VideoLocator
             if(strongest>.4)clear++;
         }
         // A playing video has moved on. Then only a full outline is exact.
-        if(clear<4 && score<.993)return null;
+        if(clear<4 && (score<.993 || Moves(found)))return null;
         if(Math.Abs((edge[2]-edge[0])/(double)(edge[3]-edge[1])/shape-1)>.03)return null;
         return Rectangle.FromLTRB(edge[0]+(edge[0]&1),edge[1]+(edge[1]&1),edge[2]&~1,edge[3]&~1);
     }
