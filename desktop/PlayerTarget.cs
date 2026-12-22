@@ -148,11 +148,13 @@ record PlayerTarget(IntPtr Handle,string Name,Rectangle Video,Rectangle Frame,bo
         cover=order.Lowest;
         bool wanted=cover?.TopMost ?? true;
         if(order.Above && order.Under && (TopMost(picture)==wanted || cover?.Window==settled))return true;
-        // A topmost picture stays in front when the browser is clicked.
-        if(wanted && !TopMost(picture) || cover==null)SetWindowPos(picture,new IntPtr(-1),0,0,0,0,quiet);
-        if(cover!=null)SetWindowPos(picture,cover.Window,0,0,0,0,quiet);
-        // The divider button goes directly above the picture.
-        if(handle!=IntPtr.Zero)SetWindowPos(handle,cover?.Window ?? new IntPtr(-1),0,0,0,0,quiet);
+        // A topmost picture stays in front when the browser is clicked. The
+        // divider button goes directly above the picture.
+        foreach(var window in new[]{picture,handle}){
+            if(window==IntPtr.Zero)continue;
+            if(cover==null || wanted && !TopMost(window))SetWindowPos(window,new IntPtr(-1),0,0,0,0,quiet);
+            if(cover!=null)SetWindowPos(window,cover.Window,0,0,0,0,quiet);
+        }
         order=Stack(picture);
         cover=order.Lowest;
         settled=cover?.Window ?? IntPtr.Zero;
