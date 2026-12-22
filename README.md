@@ -14,6 +14,10 @@ Press **Shift+Alt+S** in any browser window to scale the video in it at once, an
 
 The browser has already enlarged the video when FrameRefine captures it. FrameRefine works out the original size, such as 640 × 360, computes the original frame back and gives that to the model. Buttons and subtitles stay as they are. The status line shows the size it found. The extension receives the original frames directly, which also works when a driver enlarges the video in its own way. When the extension reports a video, capture steps aside. Protected video appears black to screen capture and stays untouched. Detection needs movement, so a still scene can take a moment to start. The picture stays while the FrameRefine window is open, so setting changes are visible right away. If nothing appears, `browser-status.json` in `%LOCALAPPDATA%\FrameRefine` says whether a video was found and which program covers it.
 
+## Background videos
+
+FrameRefine works on the video you are using. About a second after another window comes to the front, such as a game, or after the browser is minimized, enhancement stops and its GPU memory is released. The video keeps playing as it is. Enhancement returns when you switch back to it. The FrameRefine window does not count as another window, so settings can be changed while watching.
+
 ## Settings and updates
 
 The **Settings** tab holds power, FPS display, startup, video sources and updates.

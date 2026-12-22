@@ -140,9 +140,12 @@ sealed class Coordinator
     public event Action? Show;
     public int Connections => clients.Count;
     public string? Error {get;private set;}
-    private sealed record Report(double Score,Metrics? Stats,long At,IntPtr Window,bool Shortcut,double Reported,bool? Scaled,string Browser);
+    private sealed record Report(double Score,Metrics? Stats,long At,IntPtr Window,bool Shortcut,double Reported,bool? Scaled,string Browser,long Used);
     public bool BrowserShortcut => clients.Values.Any(r=>r.Shortcut && r.Score>0 &&
         Environment.TickCount64-r.At<900 && r.Window!=IntPtr.Zero && r.Window==PlayerBounds.FocusedBrowser());
+    // A video in a window nobody is using keeps playing as it is and leaves the
+    // GPU to the game or app in front. Short visits elsewhere do not count.
+    static bool InUse(Report r)=>Environment.TickCount64-r.Used<1200;
     public IntPtr VideoWindow => Local!=null?localWindow:clients.GetValueOrDefault(Winner)?.Window??IntPtr.Zero;
     IntPtr localWindow;
     public bool LsfgActive {get;private set;}
@@ -323,7 +326,7 @@ sealed class Coordinator
             File.WriteAllText(Path.Combine(Bridge.Folder,"browser-status.json"),JsonSerializer.Serialize(new{
                 time=DateTime.Now.ToString("HH:mm:ss"),capture=CaptureStatus,app=typeof(Coordinator).Assembly.GetName().Version?.ToString(3),
                 Enabled,Settings.Suspended,Online,browsers=clients.Values.Select(r=>new{
-                    r.Browser,r.Score,r.Reported,r.Scaled,window=r.Window!=IntPtr.Zero,age=Environment.TickCount64-r.At,
+                    r.Browser,r.Score,r.Reported,inUse=InUse(r),r.Scaled,window=r.Window!=IntPtr.Zero,age=Environment.TickCount64-r.At,
                     r.Stats?.State,r.Stats?.Reason,r.Stats?.Client,r.Stats?.Source,r.Stats?.Output,r.Stats?.Mode,r.Stats?.Path,r.Stats?.Fps,r.Stats?.Rendered})
             },Bridge.Json));
         }catch(Exception e) when(e is IOException or UnauthorizedAccessException){}
@@ -381,7 +384,8 @@ sealed class Coordinator
                                 window=PlayerBounds.FocusedBrowser();
                             display=probe.Read(window);
                         }
-                        clients[id]=new(score,message.Stats,Environment.TickCount64,window,shortcut,message.Score,message.Scaled,browser);
+                        long used=score<=0 || !clients.TryGetValue(id,out var before) || PlayerTarget.InUse(window,browser)?Environment.TickCount64:before.Used;
+                        clients[id]=new(score,message.Stats,Environment.TickCount64,window,shortcut,message.Score,message.Scaled,browser,used);
                         // Extension 1.9.0 waits for a request per tab. A browser can
                         // keep it in memory after an update, so ask on its behalf.
                         if(message.Scaled==false && message.Score>0 && Enabled && Environment.TickCount64-woke>1500){
@@ -390,7 +394,7 @@ sealed class Coordinator
                         Status();
                         Changed?.Invoke();
                     }
-                    return new State(Settings,Online,Enabled,(NativeCapture || Local?.State is not ("Active" or "Paused")) && Winner==id,Current,Model,display,LsfgActive && (message.Type!="report" || Winner==id && Local==null),LsfgStatus,Scale,wake,wake>0);
+                    return new State(Settings,Online,Enabled,(NativeCapture || Local?.State is not ("Active" or "Paused")) && Winner==id && InUse(clients[id]),Current,Model,display,LsfgActive && (message.Type!="report" || Winner==id && Local==null),LsfgStatus,Scale,wake,wake>0);
                 });
                 await Bridge.WriteAsync(pipe,JsonSerializer.SerializeToUtf8Bytes(state,Bridge.Json),token).ConfigureAwait(false);
             }

@@ -110,6 +110,25 @@ record PlayerTarget(IntPtr Handle,string Name,Rectangle Video,Rectangle Frame,bo
         GetWindowThreadProcessId(GetForegroundWindow(),out int pid);
         return pid==Environment.ProcessId;
     }
+    // Whether the user is in the browser window that plays the video, or in the
+    // FrameRefine window. A zero handle means any window of that browser.
+    public static bool InUse(IntPtr window,string browser)
+    {
+        if(OwnWindowInFront())return true;
+        // Menus, bubbles and dialogs are owned by the window they belong to.
+        var h=GetAncestor(GetForegroundWindow(),3);
+        if(h==IntPtr.Zero)return false;
+        if(h==window)return true;
+        if(!BrowserWindow(h))return false;
+        try {
+            GetWindowThreadProcessId(h,out int pid);
+            using var process=Process.GetProcessById(pid);
+            string name=process.ProcessName.ToLowerInvariant();
+            if(browser==""?!Browsers.ContainsKey(name):name!=browser)return false;
+        }catch(Exception e) when(e is ArgumentException or InvalidOperationException){return false;}
+        // Another resizable window of the same browser is a different page.
+        return window==IntPtr.Zero || (GetWindowLong(h,-16)&0x40000)==0;
+    }
     public static bool DesktopInFront()=>ClassName(GetForegroundWindow()) is "Progman" or "WorkerW";
     public static bool ShellInFront()
     {
