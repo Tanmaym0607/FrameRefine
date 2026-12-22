@@ -38,7 +38,7 @@ sealed class PlayerCapture : IDisposable
     readonly IntPtr output;
     readonly int width,height,bpp;
     readonly Action<long,bool,double> notify;
-    readonly bool native;
+    readonly bool native,browser;
     double factor=1,seen=-1;
     bool reduced;
     int inspected;
@@ -57,6 +57,7 @@ sealed class PlayerCapture : IDisposable
     public PlayerCapture(PlayerTarget target,IntPtr output,Func<bool> upscale,Action<long,bool,double> notify,Action<string> error)
     {
         native=target.NativeVideo;
+        browser=!native && PlayerTarget.BrowserWindow(target.Handle);
         this.upscale=upscale;
         this.output=output;
         this.notify=notify;
@@ -198,7 +199,8 @@ sealed class PlayerCapture : IDisposable
                     if(next==0)inspected=80;
                     else if(seen<0 || next==seen)factor=next;
                     if(next>0)seen=next;
-                    reduced=small!=null && factor>=2;
+                    // The renderer needs every pixel to undo a browser's enlargement.
+                    reduced=small!=null && factor>=2 && !browser;
                 }
                 // A paused video sends one frame. Use the same frame after the check.
                 bool half=reduced;

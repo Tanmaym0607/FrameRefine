@@ -58,6 +58,64 @@ globalThis.FrameRefineShaders = (() => {
     }
     textureStore(dest,p,vec4f(rgb,luma(rgb)));
   `);
+  // Undo a browser's enlargement, one axis at a time. The weights come from
+  // restore.js. Works on gamma coded colors, as the browser did.
+  const undo=(vertical)=>common+`
+    @group(0) @binding(2) var src: texture_2d<f32>;
+    @group(0) @binding(3) var<storage> weights: array<f32>;
+    @group(0) @binding(4) var dest: texture_storage_2d<rgba16float,write>;
+    fn code(x:vec3f)->vec3f{
+      if(u.hdr<.5){return x;}
+      let v=x/max(1.,u.white);let m=abs(v);
+      return sign(v)*select(12.92*m,1.055*pow(m,vec3f(1./2.4))-.055,m>vec3f(.0031308));
+    }
+    fn display(x:vec3f)->vec3f{
+      if(u.hdr<.5){return x;}
+      let m=abs(x);
+      let v=mat3x3f(.82259,.0332,.01709, .17753,.96678,.0724, 0.,0.,.9103)*
+        (sign(x)*select(m/12.92,pow((m+.055)/1.055,vec3f(2.4)),m>vec3f(.04045)));
+      let n=abs(v);
+      return sign(v)*select(12.92*n,1.055*pow(n,vec3f(1./2.4))-.055,n>vec3f(.0031308));
+    }
+    @compute @workgroup_size(8,8)
+    fn main(@builtin(global_invocation_id) id: vec3u) {
+      let dim=textureDimensions(dest);
+      if(any(id.xy>=dim)){return;}
+      let p=vec2i(id.xy);
+      let stride=i32(arrayLength(&weights)/dim.${vertical?'y':'x'});
+      let row=p.${vertical?'y':'x'}*stride;
+      let start=i32(weights[row]);
+      var sum=vec3f(0.);
+      for(var i=0;i<stride-1;i++){
+        sum+=weights[row+1+i]*${vertical?'code(read(src,vec2i(p.x,start+i)).rgb)':'read(src,vec2i(start+i,p.y)).rgb'};
+      }
+      ${vertical?'':'sum=display(clamp(sum,vec3f(0.),vec3f(select(1.,4.,u.hdr>.5))));'}
+      textureStore(dest,p,vec4f(sum,${vertical?'1.':'luma(sum)'}));
+    }`;
+  // Buttons and subtitles are not part of the video. Where the recovered frame
+  // does not explain the captured picture, show the captured picture.
+  const compose=common+`
+    @group(0) @binding(2) var inner: texture_2d<f32>;
+    @group(0) @binding(3) var full: texture_2d<f32>;
+    @group(0) @binding(4) var raw: texture_2d<f32>;
+    @group(0) @binding(5) var<uniform> box: vec4f;
+    @group(0) @binding(6) var<uniform> exact: vec4f;
+    @group(0) @binding(7) var dest: texture_storage_2d<rgba16float,write>;
+    @compute @workgroup_size(8,8)
+    fn main(@builtin(global_invocation_id) id: vec3u) {
+      if(any(id.xy>=textureDimensions(dest))){return;}
+      let p=vec2i(id.xy);
+      let shown=read(full,p);
+      let q=p-vec2i(box.xy);
+      if(any(q<vec2i(0)) || any(q>=vec2i(box.zw))){textureStore(dest,p,shown);return;}
+      var off=0.;
+      for(var i=0;i<9;i++){
+        let at=p+2*vec2i(i%3-1,i/3-1);
+        let d=abs(read(full,at).rgb-sampleAt(raw,(vec2f(at)+.5-exact.xy)/exact.zw).rgb);
+        off=max(off,max(d.r,max(d.g,d.b)));
+      }
+      textureStore(dest,p,mix(read(inner,q),shown,smoothstep(.03,.07,off)));
+    }`;
   // Edge-aware low-amplitude filtering suppresses quantization steps in flat
   // gradients, with added weight along probable codec block boundaries.
   const clean = compute(['raw'], `
@@ -458,5 +516,5 @@ globalThis.FrameRefineShaders = (() => {
     }
     return shaders;
   }
-  return {residual,decode,playerDecode,clean,network,ensemble,reconstruct,motion,history,stabilize,present};
+  return {residual,decode,playerDecode,restoreY:undo(true),restoreX:undo(false),compose,clean,network,ensemble,reconstruct,motion,history,stabilize,present};
 })();

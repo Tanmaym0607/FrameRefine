@@ -108,7 +108,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       layout:'auto', vertex:{module,entryPoint:'vertex'},
       fragment:{module,entryPoint:'fragment',targets:[{format}]}
     });
-    await Promise.all(['decode','playerDecode','clean','reconstruct','motion','history','stabilize'].map(async name => {
+    await Promise.all(['decode','playerDecode','restoreY','restoreX','compose','clean','reconstruct','motion','history','stabilize'].map(async name => {
       this.pipelines[name] = await this.compile(shaders[name],name);
     }));
     await Promise.all(Object.entries(shaders.ensemble).map(async ([name,code])=>{
@@ -188,9 +188,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.device.destroy();
   }
 
-  allocate(w,h,ow,oh,model,views=1,cascade=false,aggressive=false,trial=false,full=null) {
+  allocate(w,h,ow,oh,model,views=1,cascade=false,aggressive=false,trial=false,full=null,restore=null) {
     this.refined=(trial || (aggressive && !!model)) && !!this.refiner;
-    const key=[w,h,ow,oh,model,views,+cascade,+this.fgOnly,+trial,this.refined?this.refiner.hash:'',full].join('/');
+    const key=[w,h,ow,oh,model,views,+cascade,+this.fgOnly,+trial,this.refined?this.refiner.hash:'',full,restore?.key].join('/');
     if (this.allocation===key) return;
     this.release();
     this.allocation=key;
@@ -200,6 +200,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     }
     this.full=full?this.texture(...full):null;
     this.fresh=this.texture(ow,oh);
+    this.restore=restore?this.planRestore(restore,...full):null;
     this.old=this.texture(ow,oh);
     this.older=this.texture(ow,oh);
     this.current=this.texture(ow,oh);
@@ -284,6 +285,42 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     pass.end();
   }
 
+  // Everything needed to turn a captured, enlarged picture into the frame the
+  // browser started from. See restore.js.
+  planRestore({w,h,x,y,wx,wy},width,height) {
+    const d=this.device;
+    const buffer=(data,usage)=>{
+      const b=d.createBuffer({size:data.byteLength,usage:usage|GPUBufferUsage.COPY_DST});
+      d.queue.writeBuffer(b,0,data);
+      this.resources.push(b);
+      return {buffer:b};
+    };
+    const left=Math.max(0,Math.round(x[0])),top=Math.max(0,Math.round(y[0]));
+    const right=Math.min(width,Math.round(x[1])),bottom=Math.min(height,Math.round(y[1]));
+    return {
+      column:this.texture(width,h),inner:this.texture(right-left,bottom-top),
+      wx:buffer(wx.data,GPUBufferUsage.STORAGE),wy:buffer(wy.data,GPUBufferUsage.STORAGE),
+      box:buffer(new Float32Array([left,top,right-left,bottom-top]),GPUBufferUsage.UNIFORM),
+      exact:buffer(new Float32Array([x[0],y[0],x[1]-x[0],y[1]-y[0]]),GPUBufferUsage.UNIFORM)
+    };
+  }
+  recover(encoder,captured) {
+    const {column,wx,wy}=this.restore;
+    this.pass(encoder,'restoreY',[captured.view||captured,wy],column);
+    this.pass(encoder,'restoreX',[column.view,wx],this.raw);
+  }
+  pass(encoder,name,resources,output) {
+    const pipeline=this.pipelines[name];
+    const pass=encoder.beginComputePass();
+    // Slot 0 holds the parameters and slot 1 the sampler, where a pass uses them.
+    const entries=[...resources,output.view].map((resource,i)=>({binding:i+2,resource}));
+    entries.unshift(name==='compose'?{binding:1,resource:this.sampler}:{binding:0,resource:{buffer:this.uniform}});
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0,this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries}));
+    pass.dispatchWorkgroups(Math.ceil(output.width/8),Math.ceil(output.height/8));
+    pass.end();
+  }
+
   runNetworkPass(encoder,step) {
     // Sources and targets in the network are fixed until the next allocation.
     // Reuse the binding objects for all views and every subsequent frame.
@@ -317,8 +354,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const cascade=views>1 && scale>=2.5 && effort===2;
     // Screen capture can work on a smaller grid than the captured picture.
     // Keep the captured pixels for the original side of a comparison.
-    const full=compare && !this.fgOnly && opts.captured?.[0]>w?opts.captured:null;
-    this.allocate(w,h,ow,oh,model,views,cascade,aggressive,!!opts.trial && !this.fgOnly,full);
+    const restore=this.fgOnly?null:opts.restore;
+    const full=restore || compare && !this.fgOnly && opts.captured?.[0]>w?opts.captured:null;
+    this.allocate(w,h,ow,oh,model,views,cascade,aggressive,!!opts.trial && !this.fgOnly,full,restore);
     const [width,height]=opts.plane||[ow,oh];
     if (this.canvas.width!==width) this.canvas.width=width;
     if (this.canvas.height!==height) this.canvas.height=height;
@@ -343,11 +381,13 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       this.run(enc,opts.player?'playerDecode':'decode',[external],this.current);
       if(generation)this.run(enc,'motion',[this.current,this.old],this.flow);
     }else{
-      this.run(enc,opts.player?'playerDecode':'decode',[external],this.raw);
+      if(this.restore)this.recover(enc,external);
+      else this.run(enc,opts.player?'playerDecode':'decode',[external],this.raw);
       if(this.full)this.run(enc,'playerDecode',[external],this.full);
     this.run(enc,'clean',[this.raw],this.base);
     for (const step of this.passes) this.runNetworkPass(enc,step);
-    this.run(enc,'reconstruct',[this.base,this.prediction,this.highPass],this.fresh);
+    this.run(enc,'reconstruct',[this.base,this.prediction,this.highPass],this.restore?.inner||this.fresh);
+    if(this.restore)this.pass(enc,'compose',[this.restore.inner.view,this.full.view,this.raw.view,this.restore.box,this.restore.exact],this.fresh);
     [this.older,this.old,this.current]=[this.old,this.current,this.older];
     if (this.history && (generation || temporal>0)) {
       [this.priorFlow,this.flow]=[this.flow,this.priorFlow];

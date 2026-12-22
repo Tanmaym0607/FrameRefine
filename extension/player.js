@@ -27,7 +27,7 @@
     const levelNow=mode=>Math.min(FrameRefineEngine.levelFor(mode,levelCap),browser?steps[load][2]:3);
     let load=0,easy=0,floor=0,loadKey='';
     function remember(level){
-      const key='work/'+level+'/'+Math.round(width*height/4e5);
+      const key='work/'+level+'/'+Math.round(width*height/4e5)+'/'+(plan?.h||0);
       if(key===loadKey)return;
       loadKey=key;easy=floor=0;
       try{load=Math.min(steps.length-1,Math.max(0,+localStorage.getItem(key)||0));}catch{load=0;}
@@ -37,6 +37,58 @@
       try{localStorage.setItem(loadKey,load);}catch{}
     }
     const captured=()=>[uploadW,uploadH];
+    // The original frame behind an enlarged browser video. See restore.js.
+    let plan=null,fitting=false,nextLook=0,tries=0,misses=0;
+    const codes=!browser?null:hdr?Float32Array.from({length:65536},(_,h)=>{
+      const e=h>>10&31,m=h&1023,v=(h&0x8000?0:e?2**(e-15)*(1+m/1024):2**-14*m/1024)/Math.max(1,white);
+      return v<=.0031308?12.92*v:1.055*Math.min(v,64)**(1/2.4)-.055;
+    }):Float32Array.from({length:256},(_,i)=>i/255);
+    const pixels=!browser?null:hdr?new Uint16Array(memory):new Uint8Array(memory);
+    function samples(count){
+      const line=(n,at)=>Float64Array.from({length:n},(_,i)=>codes[pixels[at(i)*4+1]]);
+      const spot=(n,k,to)=>Math.floor(n*(.08+to*k/(count-1)));
+      return {columns:Array.from({length:count},(_,k)=>{const x=spot(width,k,.84);return line(height,y=>y*width+x);}),
+        rows:Array.from({length:count},(_,k)=>{const y=spot(height,k,.8);return line(width,x=>y*width+x);})};
+    }
+    function usePlan(next){
+      plan=next;tries=misses=0;
+      if(current){setGrid(current,false,lastFactor);drawn='';}
+    }
+    // Called while the captured picture is in shared memory.
+    function look(settings){
+      const now=performance.now();
+      if(!browser || fitting || settings.upscale===false || now<nextLook)return;
+      nextLook=now+(plan?1500:tries<4?1200:5000);
+      const R=globalThis.FrameRefineRestore;
+      if(plan){
+        // YouTube changes quality on its own. Two misses in a row start over.
+        const {columns}=samples(8);
+        const off=R.error(columns,height,plan.y[0],plan.y[1],plan.h);
+        misses=off>Math.max(3*plan.error,.7/255)?misses+1:0;
+        if(misses<2)return;
+        usePlan(null);nextLook=0;
+        return;
+      }
+      tries++;fitting=true;
+      const {columns,rows}=samples(24);
+      R.fit(columns,rows,width,height,()=>new Promise(r=>setTimeout(r))).then(f=>{
+        fitting=false;
+        if(!f?.h)return;
+        usePlan({...f,key:[f.w,f.h,...f.x,...f.y].join(),wx:R.weights(width,...f.x,f.w),wy:R.weights(height,...f.y,f.h)});
+      }).catch(e=>{fitting=false;console.warn('Original size',e.message);});
+    }
+    let lastFactor=1;
+    function setGrid(settings,half,factor){
+      const restored=plan && settings.upscale!==false;
+      const shrink=settings.upscale===false?1:Math.min(3,factor*(browser?steps[load][1]:1));
+      const next=[half,restored?plan.key:shrink].join('/');
+      if(grid===next)return;
+      grid=next;
+      const inputW=half?width/2:width,inputH=half?height/2:height;
+      source.videoWidth=nativeWidth||(restored?plan.w:Math.min(inputW,Math.max(160,2*Math.round(width/shrink/2))));
+      source.videoHeight=nativeHeight||(restored?plan.h:Math.min(inputH,Math.max(90,2*Math.round(height/shrink/2))));
+    }
+    const found=()=>plan?'Original '+plan.w+' × '+plan.h+' recovered':browser?'Original size not found':'';
     const times=[];
     function refresh(now){
       const elapsed=now-tick;
@@ -58,17 +110,19 @@
     // ready or a setting changes, without generated frames.
     setInterval(()=>{
       if(!player || !current || engine.busy || performance.now()-arrived<350)return;
+      // The last picture stays in shared memory while the video is paused.
+      if(!plan && tries<4)look(current);
       const level=levelNow(current.mode);
       const key=[engine.networks[level===1?8:16]?.status,engine.refiner?.hash,current.mode,current.preset,current.upscale,current.compare,current.indicator,current.fgIndicator,current.frames,grid].join('/');
       if(drawn===key)return;
       drawn=key;
       engine.resetHistory();
-      engine.process(source,{upscale:current.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,rate:1,captured:captured(),interval,compare:current.compare,split:current.split,
+      engine.process(source,{upscale:current.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,rate:1,captured:captured(),restore:plan,interval,compare:current.compare,split:current.split,
         stable:current.mode==='max' && current.preset==='stability',player,white,nativeFit:!!nativeWidth});
       engine.device.queue.onSubmittedWorkDone().then(()=>{
         indicator.update(current,level,null);
         send('shown');
-        send('stats',{metrics:{state:'Paused',reason:'Enhanced still · '+engine.modelName,source:source.videoWidth+' × '+source.videoHeight,
+        send('stats',{metrics:{state:'Paused',reason:['Enhanced still · '+engine.modelName,found()].filter(Boolean).join(' · '),source:source.videoWidth+' × '+source.videoHeight,
           output:width+' × '+height,adapter:engine.adapter,mode:current.upscale===false?'FG':FrameRefineEngine.modes[level],refresh:hz,hdr,model:engine.modelName}});
       });
     },150);
@@ -87,14 +141,8 @@
       if(browser)remember(settings.upscale===false?'fg':wanted);
       settings.lsfgActive=event.data.lsfgActive;
       current=settings;arrived=performance.now();drawn='';
-      const shrink=settings.upscale===false?1:Math.min(3,factor*(browser?steps[load][1]:1));
-      const nextGrid=[half,shrink].join('/');
-      if(grid!==nextGrid){
-        grid=nextGrid;
-        const inputW=half?width/2:width,inputH=half?height/2:height;
-        source.videoWidth=nativeWidth||Math.min(inputW,Math.max(160,2*Math.round(width/shrink/2)));
-        source.videoHeight=nativeHeight||Math.min(inputH,Math.max(90,2*Math.round(height/shrink/2)));
-      }
+      lastFactor=factor;
+      setGrid(settings,half,factor);
       if(shape!==half){
         texture?.destroy();
         shape=half;
@@ -128,11 +176,12 @@
       if(!lastReport)lastReport=start;
       const level=levelNow(settings.mode);
       const rate=FrameRefineEngine.rateFor(settings,hz,interval);
+      look(settings);
       try {
         engine.device.queue.writeTexture({texture},memory,{bytesPerRow:uploadW*(hdr?8:4)},
           [uploadW,uploadH]);
       }finally{send('consumed');}
-      engine.process(source,{upscale:settings.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,captured:captured(),rate,interval,dynamic:settings.frames===0,compare:settings.compare,split:settings.split,
+      engine.process(source,{upscale:settings.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,captured:captured(),restore:plan,rate,interval,dynamic:settings.frames===0,compare:settings.compare,split:settings.split,
         stable:settings.mode==='max' && settings.preset==='stability',player,white,nativeFit:!!nativeWidth});
       engine.device.queue.onSubmittedWorkDone().then(()=>{
         const now=performance.now();
@@ -146,7 +195,7 @@
         const fps=Math.round(1000/interval);
         rates={fps,rendered,generating:rate>1.02 && engine.generating && engine.extra>prevExtra && rendered>fps};
         prevExtra=engine.extra||0;
-        send('stats',{metrics:{state:'Active',source:source.videoWidth+' × '+source.videoHeight,output:width+' × '+height,
+        send('stats',{metrics:{state:'Active',reason:found(),source:source.videoWidth+' × '+source.videoHeight,output:width+' × '+height,
           adapter:engine.adapter,mode:settings.upscale===false?'FG':FrameRefineEngine.modes[level],refresh:hz,
           fps,rendered,ms:Math.round(measured*10)/10,
           hdr,interpolating:rates.generating,
