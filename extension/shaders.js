@@ -152,6 +152,83 @@ globalThis.FrameRefineShaders = (() => {
         textureStore(dest,p,res);
       }`;
   }
+  // Turn a model into as few passes as possible, with unchanged arithmetic.
+  // Layers that read the same neighbourhood share one shader and one set of
+  // texture reads, with an output for each feature map. A 1x1 layer runs
+  // directly on the values its shader has just computed. WebGPU guarantees
+  // four storage textures per shader, which is exactly the widest layer.
+  function stages(model,half=false) {
+    const latest={LUMA:-1},stages=[];
+    const layers=model.map((layer,id)=>{
+      const from=layer.inputs.map(name=>latest[name]);
+      latest[layer.name]=id;
+      const lines=layer.code.trim().split('\n');
+      const terms=[];
+      let tail='';
+      for(const line of lines.slice(1)){
+        const m=/^res \+= (?:((?:vec4f|mat4x4f)\([^)]*\)) \* )?read(\d)\(p\+vec2i\(([^)]*)\)\)(\.x)?;$/.exec(line);
+        if(m){
+          const [x,y=x]=m[3].split(',').map(Number);
+          terms.push({weight:m[1],from:from[m[2]],x,y,red:!!m[4]});
+        }else tail+=line;
+      }
+      return {id,from,bias:lines[0].replace('var res','').replace(';',''),terms,tail};
+    });
+    for(const layer of layers){
+      const stage=stages.at(-1);
+      const inner=stage?layer.terms.filter(t=>stage.some(l=>l.id===t.from)):[];
+      const sibling=stage && !inner.length && layer.terms.some(t=>stage[0].from.includes(t.from));
+      const pointwise=inner.length && layer.terms.every(t=>!t.x && !t.y);
+      if(sibling || pointwise)stage.push(layer);
+      else stages.push([layer]);
+    }
+    const type=half?'f16':'f32';
+    return stages.map((stage,index)=>{
+      const own=new Set(stage.map(l=>l.id));
+      const outputs=stage.filter(l=>l.id===layers.length-1 ||
+        stages.slice(index+1).some(s=>s.some(m=>m.from.includes(l.id)))).map(l=>l.id);
+      const inputs=[...new Set(stage.flatMap(l=>l.terms.map(t=>t.from)))].filter(id=>!own.has(id));
+      const gather=stage[0].terms[0].red;
+      let code='';
+      const emit=group=>{
+        for(const l of group)code+=`var r${l.id}=V${l.bias.slice(l.bias.indexOf('('))};\n`;
+        // One read feeds every sibling. Keep the original order of additions.
+        const reads=new Map();
+        for(const l of group)for(const t of l.terms){
+          const key=[t.from,t.x,t.y].join();
+          if(!reads.has(key))reads.set(key,{...t,uses:[]});
+          reads.get(key).uses.push([l.id,t.weight?.replace(/^vec4f/,'V').replace(/^mat4x4f/,'M')]);
+        }
+        for(const r of reads.values()){
+          const value=own.has(r.from)?'r'+r.from:
+            gather?`${type}(g${(r.x+2)>>1}${(r.y+2)>>1}.${r.y&1?(r.x&1?'y':'x'):(r.x&1?'z':'w')})`:
+            `V(textureLoad(t${inputs.indexOf(r.from)},clamp(p+vec2i(${r.x},${r.y}),vec2i(0),end),0))`;
+          code+=`{let t=${value};${r.uses.map(([id,w])=>`r${id}+=${w?w+'*t':'t'};`).join('')}}\n`;
+        }
+        for(const l of group)if(l.tail)code+=l.tail.replace(/vec4f/g,'V').replace(/\bres\b/g,'r'+l.id)+'\n';
+      };
+      if(gather)for(let x=0;x<3;x++)for(let y=0;y<3;y++)
+        code+=`let g${x}${y}=textureGather(0,t0,near,(vec2f(p)+vec2f(${2*x-1},${2*y-1}))/size);\n`;
+      emit(stage.filter(l=>!l.from.some(id=>own.has(id))));
+      emit(stage.filter(l=>l.from.some(id=>own.has(id))));
+      return {inputs,outputs,gather,label:'Network '+index,code:`${half?'enable f16;':''}
+        alias V=vec4<${type}>;
+        alias M=mat4x4<${type}>;
+        ${inputs.map((_,i)=>`@group(0) @binding(${i}) var t${i}: texture_2d<f32>;`).join('\n')}
+        ${outputs.map((_,i)=>`@group(0) @binding(${inputs.length+i}) var o${i}: texture_storage_2d<rgba16float,write>;`).join('\n')}
+        ${gather?`@group(0) @binding(${inputs.length+outputs.length}) var near: sampler;`:''}
+        @compute @workgroup_size(8,8)
+        fn main(@builtin(global_invocation_id) id: vec3u) {
+          let dim=textureDimensions(o0);
+          if(any(id.xy>=dim)){return;}
+          let p=vec2i(id.xy);
+          let end=vec2i(dim)-1;
+          let size=vec2f(dim);
+          ${code}
+          ${outputs.map((id,i)=>`textureStore(o${i},p,vec4f(r${id}));`).join('\n')}
+        }`};
+    });
+  }
   // Flip the input, run the trained network, then undo BOTH the pixel
   // transform and the packed subpixel permutation before averaging views.
   const viewPass=(count,code)=>network({inputs:Array.from({length:count}),code:
@@ -516,5 +593,5 @@ globalThis.FrameRefineShaders = (() => {
     }
     return shaders;
   }
-  return {residual,decode,playerDecode,restoreY:undo(true),restoreX:undo(false),compose,clean,network,ensemble,reconstruct,motion,history,stabilize,present};
+  return {residual,decode,playerDecode,restoreY:undo(true),restoreX:undo(false),compose,clean,network,stages,ensemble,reconstruct,motion,history,stabilize,present};
 })();

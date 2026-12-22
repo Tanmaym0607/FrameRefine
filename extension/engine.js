@@ -54,7 +54,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     if (!navigator.gpu) throw Error('WebGPU unavailable');
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter || adapter.info?.isFallbackAdapter) throw Error('Hardware WebGPU unavailable');
-    const device = await adapter.requestDevice();
+    // Half precision needs half the registers, and twice the speed on AMD.
+    const half=['shader-f16'].filter(name=>adapter.features?.has(name));
+    const device = await adapter.requestDevice({requiredFeatures:half});
     const engine = new this(device, fault);
     engine.adapter = adapter.info?.vendor || 'GPU';
     try {
@@ -71,6 +73,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.fault = fault;
     this.resources = [];
     this.networks = {};
+    this.groups = new Map();
     this.pipelines = {};
     this.resetHistory();
     device.lost.then(() => {if (!this.closed) fault('GPU disconnected');});
@@ -143,13 +146,13 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   prepareModel(width) {
     if (!width || this.networks[width]) return;
     const network = this.networks[width] = {status:'compiling'};
-    const model = globalThis.FrameRefineModels[width];
     // Compile separately from presentation. Keep the spatial renderer running
     // until every pass of the selected model is available.
-    Promise.all(model.map(async layer => ({
-      ...layer,pipeline:await this.compile(FrameRefineShaders.network(layer),layer.name)
-    }))).then(layers => {
-      network.layers=layers;
+    const stages=FrameRefineShaders.stages(FrameRefineModels[width],!!this.device.features?.has('shader-f16'));
+    Promise.all(stages.map(async ({code,...stage})=>({
+      ...stage,pipeline:await this.compile(code,stage.label)
+    }))).then(stages => {
+      network.stages=stages;
       network.status='ready';
     }).catch(error => {
       if (!this.closed) console.warn('FrameRefine model unavailable',error);
@@ -163,12 +166,13 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING|(this.inspect?GPUTextureUsage.COPY_SRC:0)
     });
     this.resources.push(texture);
-    return {width,height,texture,view:texture.createView()};
+    return {id:this.ids=(this.ids||0)+1,width,height,texture,view:texture.createView()};
   }
 
   release() {
     for (const t of this.resources) t.destroy();
     this.resources=[];
+    this.groups=new Map();
     this.resetHistory();
   }
 
@@ -248,41 +252,48 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   }
 
   planNetwork(input,model,pool) {
-    const slots={LUMA:input};
-    const layers=this.networks[model]?.layers || [];
-    // Reuse feature maps immediately after their last read. Some FSRCNNX
-    // layers overwrite a name, so each pass retains its exact bound views.
-    for (const [i,layer] of layers.entries()) {
-      const inputs=layer.inputs.map(name=>slots[name]);
-      const output=pool.pop() || this.texture(input.width,input.height);
-      this.passes.push({pipeline:layer.pipeline,inputs,output});
-      slots[layer.name]=output;
-      for (const name of layer.inputs) {
-        if (name==='LUMA') continue;
-        const next=layers.slice(i+1).find(l=>l.inputs.includes(name)||l.name===name);
-        if (!next?.inputs.includes(name)) {
-          pool.push(slots[name]);
-          delete slots[name];
-        }
+    const maps=new Map([[-1,input]]);
+    const stages=this.networks[model]?.stages || [];
+    let result=input;
+    // Reuse feature maps immediately after their last read.
+    for (const [i,stage] of stages.entries()) {
+      const inputs=stage.inputs.map(id=>maps.get(id));
+      const outputs=stage.outputs.map(id=>{
+        maps.set(id,result=pool.pop() || this.texture(input.width,input.height));
+        return result;
+      });
+      this.passes.push({pipeline:stage.pipeline,inputs,outputs,gather:stage.gather});
+      for (const id of stage.inputs) {
+        if (id>=0 && !stages.slice(i+1).some(s=>s.inputs.includes(id)))pool.push(maps.get(id));
       }
     }
-    return slots.SUBCONV1 || input;
+    return result;
   }
 
   bind(pass,pipeline,inputs,withParams=true) {
     const resources=inputs.map(t=>t.view || t);
     if (withParams) resources.unshift({buffer:this.uniform},this.sampler);
-    const entries=resources.map((resource,binding)=>({binding,resource}));
     pass.setPipeline(pipeline);
-    pass.setBindGroup(0,this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries}));
+    // The engine's own textures alternate between a few arrangements. Keep a
+    // binding object for each until they are replaced. Video frames are new.
+    const known=inputs.every(t=>t.id);
+    const saved=this.groups.get(pipeline) || {};
+    const key=known && inputs.map(t=>t.id).join();
+    let group=known && saved[key];
+    if(!group){
+      group=this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
+        entries:resources.map((resource,binding)=>({binding,resource}))});
+      if(known){saved[key]=group;this.groups.set(pipeline,saved);}
+    }
+    pass.setBindGroup(0,group);
   }
 
   run(encoder, name, inputs, output) {
-    const pass=encoder.beginComputePass();
     const basic=typeof name==='string';
-    this.bind(pass,basic?this.pipelines[name]:name,[...inputs,output],basic);
-    pass.dispatchWorkgroups(Math.ceil(output.width/8),Math.ceil(output.height/8));
-    pass.end();
+    this.compute(encoder,pass=>{
+      this.bind(pass,basic?this.pipelines[name]:name,[...inputs,output],basic);
+      pass.dispatchWorkgroups(Math.ceil(output.width/8),Math.ceil(output.height/8));
+    });
   }
 
   // Everything needed to turn a captured, enlarged picture into the frame the
@@ -311,26 +322,36 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   }
   pass(encoder,name,resources,output) {
     const pipeline=this.pipelines[name];
-    const pass=encoder.beginComputePass();
     // Slot 0 holds the parameters and slot 1 the sampler, where a pass uses them.
     const entries=[...resources,output.view].map((resource,i)=>({binding:i+2,resource}));
     entries.unshift(name==='compose'?{binding:1,resource:this.sampler}:{binding:0,resource:{buffer:this.uniform}});
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0,this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries}));
-    pass.dispatchWorkgroups(Math.ceil(output.width/8),Math.ceil(output.height/8));
-    pass.end();
+    this.compute(encoder,pass=>{
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0,this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries}));
+      pass.dispatchWorkgroups(Math.ceil(output.width/8),Math.ceil(output.height/8));
+    });
   }
 
   runNetworkPass(encoder,step) {
     // Sources and targets in the network are fixed until the next allocation.
     // Reuse the binding objects for all views and every subsequent frame.
-    const {pipeline,inputs,output}=step;
+    const {pipeline,inputs,gather}=step;
+    const outputs=step.outputs || [step.output];
     step.group ??= this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
-      entries:[...inputs,output].map((t,binding)=>({binding,resource:t.view}))});
-    const pass=encoder.beginComputePass();
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0,step.group);
-    pass.dispatchWorkgroups(Math.ceil(output.width/8),Math.ceil(output.height/8));
+      entries:[...[...inputs,...outputs].map(t=>t.view),...gather?[this.sampler]:[]].map((resource,binding)=>({binding,resource}))});
+    this.compute(encoder,pass=>{
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0,step.group);
+      pass.dispatchWorkgroups(Math.ceil(outputs[0].width/8),Math.ceil(outputs[0].height/8));
+    });
+  }
+
+  // A frame records all its work in one compute pass. Starting a pass for
+  // every step makes the driver flush the GPU's caches more than it has to.
+  compute(target,record) {
+    if(!target.beginComputePass){record(target);return;}
+    const pass=target.beginComputePass();
+    record(pass);
     pass.end();
   }
 
@@ -370,7 +391,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       generation?0:1,compare?(opts.split??50)/100:0,+(!!model || this.refined),+(level>=2),+this.priorMotion,opts.white || 1,+aggressive,+cascade,
       +(width!==ow || height!==oh)]);
     d.queue.writeBuffer(this.uniform,0,this.values);
-    const enc=d.createCommandEncoder();
+    const encoder=d.createCommandEncoder(), enc=encoder.beginComputePass();
     if(this.fgOnly){
       // Decode directly into the presentation grid. Only motion vectors and
       // intermediate frames are computed, with no reconstruction or history blend.
@@ -402,7 +423,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       [this.current,this.fresh]=[this.fresh,this.current];
     }
     }
-    this.draw(enc);
+    enc.end();
+    this.draw(encoder);
     this.history=true;
     this.start=generation?performance.now():0;
     this.interval=interval;
