@@ -637,9 +637,11 @@ globalThis.FrameRefineShaders = (() => {
           }
         }
         again=settle(b,again,again.xy,uv,px);
-        if(again.z<.95*found.z){found=again;}
+        if(again.z<1.1*found.z){found=again;}
       }
-      best=found.xy;error=found.z;`:''}
+      best=found.xy;error=found.z;
+      // Do not follow film grain or noise in a still picture.
+      if(still<1.15*error+.0015){best=vec2f(0.);error=still;}`:''}
       return vec4f(best,min(error,still),still);
     }
   `+middle);
