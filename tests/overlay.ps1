@@ -3,7 +3,7 @@
 param([Parameter(Mandatory)][string]$App,[string]$Label='new',[string]$Shots="$env:RUNNER_TEMP/shots",[switch]$ReportOnly)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing,System.Windows.Forms.Primitives,System.Drawing.Primitives,System.ComponentModel.Primitives @'
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing,System.Windows.Forms.Primitives,System.Drawing.Primitives,System.ComponentModel.Primitives,System.Threading.Thread,System.Runtime,netstandard @'
 using System;using System.Drawing;using System.Threading;using System.Windows.Forms;using System.Runtime.InteropServices;
 public static class Win{
  [DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);
