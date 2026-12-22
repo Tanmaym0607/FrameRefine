@@ -27,6 +27,9 @@ sealed unsafe class VideoLocator
     byte* data;
     int pitch;
     byte[] ring=[];
+    // The rectangle comes from the black bars of a fullscreen video.
+    bool barred;
+    int broken;
     public Rectangle? Current {get;private set;}
 
     public void Reset(){width=0;Current=null;}
@@ -34,13 +37,13 @@ sealed unsafe class VideoLocator
     // BGRA pixels. Green stands in for brightness.
     int Luma(int x,int y)=>data[(long)y*pitch+x*4+1];
 
-    public Rectangle? Update(IntPtr pixels,int rowPitch,int w,int h,bool playing)
+    public Rectangle? Update(IntPtr pixels,int rowPitch,int w,int h,bool playing,bool screen=false)
     {
         data=(byte*)pixels;pitch=rowPitch;
         if(w!=width || h!=height){
             width=w;height=h;cols=w/Cell;rows=h/Cell;ticks=stable=idle=0;
             previous=new byte[cols*rows*2];bits=new ushort[cols*rows];
-            Current=null;candidate=default;outline=null;outlineTick=0;
+            Current=null;candidate=default;outline=null;outlineTick=0;barred=false;broken=0;
         }
         if(cols<20 || rows<12)return Current=null;
         bool inside=false;
@@ -52,13 +55,33 @@ sealed unsafe class VideoLocator
             if(changed && Current is {} v && v.Contains(x*Cell+4,y*Cell+4))inside=true;
         }
         ticks++;
+        bool fast=Environment.TickCount64<hurry;
+        // The browser covers the monitor. Bars around the picture give its
+        // place at once, whatever the player draws over it.
+        if(screen){
+            if(barred && Current is {} kept){
+                idle=inside?0:idle+1;
+                broken=Bars(kept)?0:broken+1;
+                if(broken>=2 || !playing && idle>250){Restart();return null;}
+                return Current;
+            }
+            if(Centred() is {} centred && (playing || fast || Moves(centred))){
+                stable=Near(centred,candidate,2)?stable+1:0;
+                candidate=centred;
+                if(stable>=1){
+                    quality=2;
+                    if(Current is not {} same || !Near(same,centred,3))Publish(centred);
+                    barred=true;
+                }
+                return Current;
+            }
+        }
         if(Current is {} shown){
             // Scrolling or a layout change moves the page around the picture.
             if(RingChanged(shown) && !InPlace(shown)){Restart();return null;}
             idle=inside?0:idle+1;
             if(!playing && idle>250){Restart();return null;}
         }
-        bool fast=Environment.TickCount64<hurry;
         if(ticks<(fast?3:6))return Current;
         quality=0;
         var found=Find(playing || fast);
@@ -85,8 +108,74 @@ sealed unsafe class VideoLocator
     }
     void Restart()
     {
-        Current=null;stable=0;idle=0;ticks=0;candidate=default;outline=null;outlineTick=0;
+        Current=null;stable=0;idle=0;ticks=0;candidate=default;outline=null;outlineTick=0;barred=false;broken=0;
         Array.Clear(bits);
+    }
+
+    // Share of a line that is not black. Bars are pure black in every player.
+    double Lit(bool column,int line)
+    {
+        const int samples=96;
+        int length=column?height:width,lit=0;
+        for(int i=0;i<samples;i++){
+            int at=(int)((i+.5)*length/samples);
+            byte* p=data+(column?(long)at*pitch+line*4:(long)line*pitch+at*4);
+            if(p[0]>6 || p[1]>6 || p[2]>6)lit++;
+        }
+        return lit/(double)samples;
+    }
+    static double Mean(double[] v,int from,int to)
+    {
+        from=Math.Max(0,from);
+        double sum=0;
+        for(int i=from;i<to;i++)sum+=v[i];
+        return sum/(to-from);
+    }
+    // A fullscreen video sits between equal black bars. One clean edge is
+    // enough, because controls, titles and shades cover the other one.
+    Rectangle? Centred()
+    {
+        const int outside=12,inside=24;
+        double best=0;
+        Rectangle? found=null;
+        foreach(bool column in new[]{false,true}){
+            int size=column?width:height,reach=(int)(size*.36);
+            var a=new double[reach+inside];var b=new double[a.Length];
+            for(int i=0;i<a.Length;i++){a[i]=Lit(column,i);b[i]=Lit(column,size-1-i);}
+            for(int bar=Math.Max(6,size/100);bar<reach;bar++){
+                if(Math.Max(a[bar+1]-a[bar-2],b[bar+1]-b[bar-2])<.55)continue;
+                double first=Math.Min(1-Mean(a,bar-outside,bar),Mean(a,bar,bar+inside));
+                double second=Math.Min(1-Mean(b,bar-outside,bar),Mean(b,bar,bar+inside));
+                double weak=Math.Min(first,second);
+                // Side bars must also leave a usual picture shape. A page can
+                // have a centred column on black.
+                if(first+second<=best || first+second<1.1 || weak<(column?.6:.25) ||
+                   Mean(a,0,bar)>.4 || Mean(b,0,bar)>.4)continue;
+                double shape=(size-2*bar)/(double)height;
+                if(column && !Array.Exists(Shapes,s=>Math.Abs(shape/s-1)<.012))continue;
+                best=first+second;
+                int from=bar+(bar&1),to=size-from;
+                found=column?Rectangle.FromLTRB(from,0,to,height):Rectangle.FromLTRB(0,from,width,to);
+            }
+        }
+        return found;
+    }
+    // Controls cover a part of a bar. A page or a taller picture fills it.
+    bool Bars(Rectangle r)
+    {
+        bool column=r.Left>0;
+        int bar=column?r.Left:r.Top,size=column?width:height,n=0;
+        double near=0,far=0;
+        for(int i=0;i<bar;i+=3,n++){near+=Lit(column,i);far+=Lit(column,size-1-i);}
+        return near<n*.6 && far<n*.6;
+    }
+    // Without a media session only movement tells a video from a picture.
+    bool Moves(Rectangle r)
+    {
+        int moving=0,total=0;
+        for(int y=r.Top/Cell;y<r.Bottom/Cell;y++)for(int x=r.Left/Cell;x<r.Right/Cell;x++,total++)
+            if(BitOperations.PopCount((uint)bits[y*cols+x])>=2)moving++;
+        return moving>total*.02;
     }
     void Publish(Rectangle r){Current=r;shownQuality=quality;idle=0;stable=0;ring=Ring(r);}
 
