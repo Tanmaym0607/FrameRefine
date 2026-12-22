@@ -50,7 +50,7 @@ sealed class LsfgController : IDisposable
         var next=enabled && !browser && m is {Fullscreen:true,State:"Active" or "External"} &&
             hwnd!=IntPtr.Zero && hwnd==LsfgNative.GetForegroundWindow()
             ? new FlowSession(hwnd.ToInt64(),s.Frames,s.DynamicFps,
-                s.FlowScale,s.Indicator,s.LsHdr && m.Hdr,s.CaptureApi,s.Latency) : null;
+                s.FlowScale,s.ShowFps,s.LsHdr && m.Hdr,s.CaptureApi,s.Latency) : null;
         if(next!=requested){
             requested=next;
             since=Environment.TickCount64;

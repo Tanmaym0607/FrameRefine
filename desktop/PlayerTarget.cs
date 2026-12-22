@@ -54,18 +54,22 @@ record PlayerTarget(IntPtr Handle,string Name,Rectangle Video,Rectangle Frame,bo
         ["arc"]="Arc",["thorium"]="Thorium",["firefox"]="Firefox",["zen"]="Zen",["librewolf"]="LibreWolf",["waterfox"]="Waterfox",["floorp"]="Floorp"
     };
     // The foreground browser's page area, with the process name kept in Name.
-    public static PlayerTarget? Browser()
+    public static PlayerTarget? Browser(IntPtr window=default)
     {
-        var target=WindowTarget();
+        var target=WindowTarget(window);
         return target!=null && BrowserWindow(target.Handle) && Browsers.ContainsKey(target.Name)?target:null;
     }
+    public static bool KnownBrowser(string process)=>Browsers.ContainsKey(process);
     public static string BrowserTitle(string process)=>Browsers.GetValueOrDefault(process,process);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window,uint kind);
     // Menus, permission prompts and other windows above the browser. The
-    // enhanced picture is topmost and must not hide them. Click-through
-    // overlays do not count.
-    public bool Covered()
+    // enhanced picture is topmost and must not hide them. Graphics drivers keep
+    // an invisible window over the whole screen, so only count a window that
+    // the mouse would really hit. Returns its process name.
+    public string? Covered()
     {
-        bool covered=false;
+        string? covered=null;
         EnumWindows((window,_)=>{
             if(window==Handle)return false;
             if(!IsWindowVisible(window) || IsIconic(window) || (GetWindowLong(window,-20)&0x20)!=0)return true;
@@ -74,8 +78,16 @@ record PlayerTarget(IntPtr Handle,string Name,Rectangle Video,Rectangle Frame,bo
             if(GetCloaked(window,14,out int cloaked,4)==0 && cloaked!=0)return true;
             var overlap=Rectangle.Intersect(r.Value,Video);
             if(overlap.Width<24 || overlap.Height<16)return true;
-            covered=true;
-            return false;
+            // Test points inside the overlap. Windows skips see-through pixels.
+            foreach(var (fx,fy) in new[]{(.5,.5),(.2,.2),(.8,.2),(.2,.8),(.8,.8)}){
+                var point=new Point(overlap.X+(int)(overlap.Width*fx),overlap.Y+(int)(overlap.Height*fy));
+                if(GetAncestor(WindowFromPoint(point),2)!=window)continue;
+                covered="window";
+                try{using var process=Process.GetProcessById(pid);covered=process.ProcessName;}
+                catch(Exception e) when(e is ArgumentException or InvalidOperationException){}
+                return false;
+            }
+            return true;
         },IntPtr.Zero);
         return covered;
     }
@@ -92,9 +104,15 @@ record PlayerTarget(IntPtr Handle,string Name,Rectangle Video,Rectangle Frame,bo
     }
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h,out Rect r);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h,ref Point origin);
-    public static PlayerTarget? WindowTarget()
+    // The FrameRefine window is in front, for example to change a setting.
+    public static bool OwnWindowInFront()
     {
-        var h=GetForegroundWindow();
+        GetWindowThreadProcessId(GetForegroundWindow(),out int pid);
+        return pid==Environment.ProcessId;
+    }
+    public static PlayerTarget? WindowTarget(IntPtr window=default)
+    {
+        var h=window!=IntPtr.Zero?window:GetForegroundWindow();
         if(h==IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h) ||
            DwmGetWindowAttribute(h,9,out var bounds,16)!=0 || !GetClientRect(h,out var client))return null;
         GetWindowThreadProcessId(h,out int pid);

@@ -40,14 +40,14 @@
     setInterval(()=>{
       if(!player || !current || engine.busy || performance.now()-arrived<350)return;
       const level=FrameRefineEngine.levelFor(current.mode,levelCap);
-      const key=[engine.networks[level===1?8:16]?.status,engine.refiner?.hash,current.mode,current.preset,current.upscale,current.compare,current.split,current.indicator,grid].join('/');
+      const key=[engine.networks[level===1?8:16]?.status,engine.refiner?.hash,current.mode,current.preset,current.upscale,current.compare,current.split,current.indicator,current.fgIndicator,current.frames,grid].join('/');
       if(drawn===key)return;
       drawn=key;
       engine.resetHistory();
       engine.process(source,{upscale:current.upscale,ow:width,oh:height,level,effort,rate:1,interval,compare:current.compare,split:current.split,
         stable:current.mode==='max' && current.preset==='stability',player,white,nativeFit:!!nativeWidth});
       engine.device.queue.onSubmittedWorkDone().then(()=>{
-        indicator.update(current.indicator,level,false,0,0,current);
+        indicator.update(current,level,null);
         send('shown');
         send('stats',{metrics:{state:'Paused',reason:'Enhanced still · '+engine.modelName,source:source.videoWidth+' × '+source.videoHeight,
           output:width+' × '+height,adapter:engine.adapter,mode:current.upscale===false?'FG':FrameRefineEngine.modes[level],refresh:hz,hdr,model:engine.modelName}});
@@ -98,17 +98,17 @@
       engine.device.queue.onSubmittedWorkDone().then(()=>{
         const now=performance.now();
         measured=measured?.82*measured+.18*(now-start):now-start;
-        indicator.update(settings.indicator,level,rate>1.02 && engine.generating && rates,0,0,settings);
+        indicator.update(settings,level,rates);
         send('shown');
         if(now-lastReport<1000)return;
         const rendered=Math.round((engine.submitted-prevCount)*1000/(now-lastReport));
         const fps=Math.round(1000/interval);
-        rates=rate>1.02 && engine.generating && engine.extra>prevExtra && rendered>fps?{fps,rendered}:null;
+        rates={fps,rendered,generating:rate>1.02 && engine.generating && engine.extra>prevExtra && rendered>fps};
         prevExtra=engine.extra||0;
         send('stats',{metrics:{state:'Active',source:source.videoWidth+' × '+source.videoHeight,output:width+' × '+height,
           adapter:engine.adapter,mode:settings.upscale===false?'FG':FrameRefineEngine.modes[level],refresh:hz,
           fps,rendered,ms:Math.round(measured*10)/10,
-          hdr,interpolating:!!rates,
+          hdr,interpolating:rates.generating,
           model:engine.modelName}});
         if(warmup || settings.upscale===false || settings.mode!=='adaptive'){
           warmup=false;

@@ -73,10 +73,21 @@ sealed class Players : IDisposable
         browser.Playing=playing!=null;
         // Playback state and rectangle only, for browser-status.json.
         owner.CaptureStatus=$"{page.Name} session={playing?.ToString()??"none"} hdr={page.Hdr} page={page.Video.Width}x{page.Video.Height} checks={browser.Checks} "+
-            $"video={browser.Current?.Video.ToString()??"none"} state={owner.Local?.State??"none"} {owner.Local?.Source} > {owner.Local?.Output} {owner.Local?.Fps:0} fps {owner.Local?.Ms:0.0} ms {owner.Local?.Reason} {lastFailure}";
+            $"video={browser.Current?.Video.ToString()??"none"} picture={overlay?.Showing??"none"} state={owner.Local?.State??"none"} {owner.Local?.Source} > {owner.Local?.Output} {owner.Local?.Fps:0} / {owner.Local?.Rendered:0} fps {owner.Local?.Ms:0.0} ms {owner.Local?.Reason} {lastFailure}";
         return browser.Current is {} video?video with{Name=PlayerTarget.BrowserTitle(video.Name)}:null;
     }
     string lastFailure="";
+    IntPtr lastBrowser;
+    // The browser in front, or the last one while the FrameRefine window is
+    // open over it, so changed settings show on the video right away.
+    PlayerTarget? FrontPage()
+    {
+        PlayerTarget? page;
+        if(PlayerTarget.OwnWindowInFront())page=lastBrowser==IntPtr.Zero?null:PlayerTarget.Browser(lastBrowser);
+        else page=PlayerTarget.Browser();
+        lastBrowser=page?.Handle??IntPtr.Zero;
+        return page!=null && owner.ExtensionPlaying(page.Name)?null:page;
+    }
     void DropBrowser(){browser?.Dispose();browser=null;}
     internal static void Trace(string text)
     {
@@ -96,7 +107,7 @@ sealed class Players : IDisposable
         try {
             var native=owner.NativeBrowser();
             var chosen=owner.Settings.Players?selection.Current:null;
-            var page=native==null && chosen==null && owner.Settings.Players && !owner.BrowserPlaying?PlayerTarget.Browser():null;
+            var page=native==null && chosen==null && owner.Settings.Players?FrontPage():null;
             var next=native ?? chosen ?? FindBrowser(page) ?? (owner.Settings.Players && page==null?
                 PlayerTarget.Find(Playing,owner.BrowserPlaying):null);
             owner.NativeCapture=native!=null;
@@ -154,7 +165,11 @@ sealed class PlayerOverlay:Form
     long lastFrame;
     string? sentHash;
     int frames;
-    bool closed,covered;
+    bool closed,covered,below;
+    string? coveredBy;
+    SplitHandle? handle;
+    // For browser-status.json.
+    public string Showing=>covered?"hidden behind "+coveredBy:Opacity>.5?below?"shown under settings":"shown":"preparing";
     readonly bool inBrowser;
     Options? stillSettings;
     const string Url="https://renderer.framerefine.local/player.html";
@@ -268,10 +283,27 @@ sealed class PlayerOverlay:Form
     public void RefreshPlayback()
     {
         // Step aside for menus and dialogs. The capture keeps running below.
-        if(inBrowser && covered!=Target.Covered()){
-            covered=!covered;
-            if(covered)Opacity=0;
-            else if(frames>=2)Opacity=.999;
+        // With the FrameRefine window in front, sit directly above the browser.
+        if(inBrowser){
+            bool own=PlayerTarget.OwnWindowInFront();
+            if(own!=below){
+                below=own;
+                SetWindowPos(Handle,new IntPtr(own?-2:-1),0,0,0,0,0x0013);
+            }
+            if(own && GetWindow(Target.Handle,3)!=Handle){
+                var above=GetWindow(Target.Handle,3);
+                SetWindowPos(Handle,above,0,0,0,0,0x0013);
+            }
+            coveredBy=own?null:Target.Covered();
+            if(covered!=(coveredBy!=null)){
+                covered=!covered;
+                if(covered)Opacity=0;
+                else if(frames>=2)Opacity=.999;
+            }
+            if(Opacity>.5 && !own && owner.Settings is {Compare:true,Upscale:true}){
+                handle??=new SplitHandle(owner);
+                handle.Follow(Bounds);
+            }else{handle?.Dispose();handle=null;}
         }
         if(Opacity>.5 && Target.Foreground && !owner.LsfgActive && CoveredByPlayer())
             SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x0013);
@@ -293,6 +325,7 @@ sealed class PlayerOverlay:Form
     {
         if(disposing && !closed){
             closed=true;
+            handle?.Dispose();
             capture?.Dispose();
             buffer?.Dispose();
         }

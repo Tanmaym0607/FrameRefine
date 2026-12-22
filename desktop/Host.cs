@@ -16,7 +16,8 @@ namespace FrameRefine;
 record Options(string Mode="balanced", string Preset="detail", string Power="ac", int Frames=1, bool Compare=false,
     bool Indicator=true, bool Players=true, int DynamicFps=0, bool Upscale=true, int LastFrames=0,
     string FgEngine="builtin", int FlowScale=100, bool OriginalSdr=false, bool DrawFps=false,
-    bool LsHdr=true,int CaptureApi=1,int Latency=3,bool Suspended=false,int Split=50,bool NativeHdr=true)
+    bool LsHdr=true,int CaptureApi=1,int Latency=3,bool Suspended=false,int Split=50,bool NativeHdr=true,
+    bool ShowFps=true,bool FgIndicator=true)
 {
     public bool Valid => Split is >=1 and <=99 && Mode is "efficient" or "balanced" or "max" or "aggressive" or "adaptive" or "experimental" &&
         FgEngine is "builtin" or "lsfg" && FlowScale is >=25 and <=100 && CaptureApi is 0 or 1 && Latency is >=1 and <=3 &&
@@ -51,8 +52,8 @@ record Residual(string Sha256,string Data)
 static class Bridge
 {
     public const string Extension="chrome-extension://ebjmhdgloobmhhfjdakbjajiemnlfabg/";
-    public static readonly string Pipe="FrameRefine.v1."+WindowsIdentity.GetCurrent().User!.Value+
-        (Environment.GetEnvironmentVariable("FR_ISOLATED_TEST")=="1"?".fixture":"");
+    public static readonly bool Isolated=Environment.GetEnvironmentVariable("FR_ISOLATED_TEST")=="1";
+    public static readonly string Pipe="FrameRefine.v1."+WindowsIdentity.GetCurrent().User!.Value+(Isolated?".fixture":"");
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public static readonly string Folder=Environment.GetEnvironmentVariable("FR_TEST_DATA") ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FrameRefine");
@@ -61,7 +62,11 @@ static class Bridge
     public static Options Load()
     {
         try {
-            var value=JsonSerializer.Deserialize<Options>(File.ReadAllText(Prefs),Json);
+            string text=File.ReadAllText(Prefs);
+            var value=JsonSerializer.Deserialize<Options>(text,Json);
+            // One switch used to control the preset and the frame rate together.
+            if(value!=null && !text.Contains("\"showFps\"",StringComparison.Ordinal))
+                value=value with{ShowFps=value.Indicator,FgIndicator=value.Indicator};
             if(value?.Valid==true) return value.Mode=="experimental"?value with{Mode="aggressive"}:value;
         } catch(Exception e) when(e is IOException or JsonException or UnauthorizedAccessException) {}
         return new();
@@ -134,7 +139,7 @@ sealed class Coordinator
     public event Action? Show;
     public int Connections => clients.Count;
     public string? Error {get;private set;}
-    private sealed record Report(double Score,Metrics? Stats,long At,IntPtr Window,bool Shortcut,double Reported,bool? Scaled);
+    private sealed record Report(double Score,Metrics? Stats,long At,IntPtr Window,bool Shortcut,double Reported,bool? Scaled,string Browser);
     public bool BrowserShortcut => clients.Values.Any(r=>r.Shortcut && r.Score>0 &&
         Environment.TickCount64-r.At<900 && r.Window!=IntPtr.Zero && r.Window==PlayerBounds.FocusedBrowser());
     public IntPtr VideoWindow => Local!=null?localWindow:clients.GetValueOrDefault(Winner)?.Window??IntPtr.Zero;
@@ -193,15 +198,14 @@ sealed class Coordinator
         return target with{Name="Native HDR",NativeVideo=true, InputWidth=Math.Min(sw,w),InputHeight=Math.Min(sh,h),
             Video=new(rect.X+(rect.Width-w)/2,rect.Y+(rect.Height-h)/2,w,h)};
     }
-    public bool BrowserPlaying {
-        get {
-            if(!clients.TryGetValue(Winner,out var browser))return false;
-            // A compatible fullscreen media session may still work through
-            // the desktop renderer when a page lacks a hardware GPU surface.
-            return browser.Stats is not { State:"Unsupported", Reason:"WebGPU unavailable"
-                or "Hardware WebGPU unavailable" or "Video timing unavailable" or "Custom video layout" };
-        }
-    }
+    // When the extension cannot enhance a page, screen capture still may.
+    // Protected video looks black to a capture, so leave that one alone.
+    static bool Handles(Report r)=>r.Stats is not {State:"Unsupported"} || r.Stats.Reason=="Protected video";
+    public bool BrowserPlaying => clients.TryGetValue(Winner,out var browser) && Handles(browser);
+    // Whether the extension is on a video in this browser. A video in Brave
+    // must not stop screen capture in Chrome. Unknown browsers count as this one.
+    public bool ExtensionPlaying(string browser)=>clients.Values.Any(r=>r.Score>0 && Environment.TickCount64-r.At<3000 &&
+        (r.Browser=="" || r.Browser==browser) && Handles(r));
     public string CaptureHint {get;set;}="";
     public Metrics? Current => Enabled?Local ?? clients.GetValueOrDefault(Winner)?.Stats:null;
     public void PlayerStatus(Metrics? metrics,IntPtr window=default)
@@ -256,6 +260,8 @@ sealed class Coordinator
             "drawFps"=>s with { DrawFps=value.GetBoolean() },
             "dynamicFps"=>s with { DynamicFps=value.GetInt32() },
             "indicator"=>s with { Indicator=value.GetBoolean() },
+            "fgIndicator"=>s with { FgIndicator=value.GetBoolean() },
+            "showFps"=>s with { ShowFps=value.GetBoolean() },
             "split"=>s with { Split=value.GetInt32() },
             "compare"=>s with { Compare=value.GetBoolean(), Split=value.GetBoolean() && s.Split is <15 or >85 ? 50 : s.Split },
             _=>s
@@ -305,10 +311,29 @@ sealed class Coordinator
             File.WriteAllText(Path.Combine(Bridge.Folder,"browser-status.json"),JsonSerializer.Serialize(new{
                 time=DateTime.Now.ToString("HH:mm:ss"),capture=CaptureStatus,app=typeof(Coordinator).Assembly.GetName().Version?.ToString(3),
                 Enabled,Settings.Suspended,Online,browsers=clients.Values.Select(r=>new{
-                    r.Score,r.Reported,r.Scaled,window=r.Window!=IntPtr.Zero,age=Environment.TickCount64-r.At,
+                    r.Browser,r.Score,r.Reported,r.Scaled,window=r.Window!=IntPtr.Zero,age=Environment.TickCount64-r.At,
                     r.Stats?.State,r.Stats?.Reason,r.Stats?.Client,r.Stats?.Source,r.Stats?.Output,r.Stats?.Mode,r.Stats?.Path,r.Stats?.Fps,r.Stats?.Rendered})
             },Bridge.Json));
         }catch(Exception e) when(e is IOException or UnauthorizedAccessException){}
+    }
+
+    [DllImport("kernel32.dll")] static extern bool GetNamedPipeClientProcessId(IntPtr pipe,out uint process);
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process,int kind,[Out]IntPtr[] info,int size,IntPtr length);
+    // The browser starts the messaging host, sometimes through cmd.exe.
+    static string BrowserOf(NamedPipeServerStream pipe)
+    {
+        try {
+            if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(),out uint pid))return "";
+            var info=new IntPtr[6];
+            for(int i=0;i<4 && pid!=0;i++){
+                using var process=Process.GetProcessById((int)pid);
+                string name=process.ProcessName.ToLowerInvariant();
+                if(PlayerTarget.KnownBrowser(name))return name;
+                if(NtQueryInformationProcess(process.Handle,0,info,6*IntPtr.Size,IntPtr.Zero)!=0)break;
+                pid=(uint)info[5];
+            }
+        }catch(Exception e) when(e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception){}
+        return "";
     }
 
     async Task Serve(NamedPipeServerStream server,CancellationToken token)
@@ -316,6 +341,7 @@ sealed class Coordinator
         using var pipe=server;
         var id=Guid.NewGuid();
         var probe=new DisplayProbe();
+        string browser=BrowserOf(server);
         DisplayInfo? display=null;
         long woke=0;
         int wake=0;
@@ -343,7 +369,7 @@ sealed class Coordinator
                                 window=PlayerBounds.FocusedBrowser();
                             display=probe.Read(window);
                         }
-                        clients[id]=new(score,message.Stats,Environment.TickCount64,window,shortcut,message.Score,message.Scaled);
+                        clients[id]=new(score,message.Stats,Environment.TickCount64,window,shortcut,message.Score,message.Scaled,browser);
                         // Extension 1.9.0 waits for a request per tab. A browser can
                         // keep it in memory after an update, so ask on its behalf.
                         if(message.Scaled==false && message.Score>0 && Enabled && Environment.TickCount64-woke>1500){
@@ -352,7 +378,7 @@ sealed class Coordinator
                         Status();
                         Changed?.Invoke();
                     }
-                    return new State(Settings,Online,Enabled,(NativeCapture || Local?.State!="Active") && Winner==id,Current,Model,display,LsfgActive && (message.Type!="report" || Winner==id && Local==null),LsfgStatus,Scale,wake,wake>0);
+                    return new State(Settings,Online,Enabled,(NativeCapture || Local?.State is not ("Active" or "Paused")) && Winner==id,Current,Model,display,LsfgActive && (message.Type!="report" || Winner==id && Local==null),LsfgStatus,Scale,wake,wake>0);
                 });
                 await Bridge.WriteAsync(pipe,JsonSerializer.SerializeToUtf8Bytes(state,Bridge.Json),token).ConfigureAwait(false);
             }

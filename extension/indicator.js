@@ -20,21 +20,28 @@ globalThis.FrameRefineIndicator = class {
       'z-index:2147483646;color:white;font:bold 15px/20px Consolas,monospace;white-space:pre;'+
       'text-shadow:0 1px 2px black,0 0 3px black;margin:0;padding:0;border:0;direction:ltr;';
   }
-  update(show,level,rates,cropX=0,cropY=0,settings){
-    const {badge,canvas}=this;
+  // rates: {fps, rendered, generating}, measured once a second.
+  update(settings,level,rates,cropX=0,cropY=0){
+    const {badge,canvas,counter}=this;
     this.divider(settings,cropX,cropY);
-    if(!show || (settings?.upscale===false && settings.frames===1) || (canvas.clientWidth||canvas.width)<130 || (canvas.clientHeight||canvas.height)<72 || !canvas.isConnected){
-      badge.remove();this.counter.remove();
+    if((canvas.clientWidth||canvas.width)<130 || (canvas.clientHeight||canvas.height)<72 || !canvas.isConnected){
+      badge.remove();counter.remove();
       return;
     }
-    const label=settings?.upscale===false?'':(settings?.mode==='adaptive'?'Auto · ':'')+['Eco','Balanced','Quality','Aggressive','Experimental'][level];
+    const parts=[],lsfg=settings.fgEngine==='lsfg';
+    if(settings.indicator && settings.upscale!==false)
+      parts.push((settings.mode==='adaptive'?'Auto · ':'')+['Eco','Balanced','Quality','Aggressive','Experimental'][level]);
+    if((settings.fgIndicator??settings.indicator) && settings.frames!==1)
+      parts.push(lsfg?(settings.lsfgActive?'LSFG 4.0':'LSFG waiting'):
+        rates?.generating?'FG '+Math.round(10*rates.rendered/rates.fps)/10+'×':'FG idle');
+    const label=parts.join(' · ');
     if(this.mode.data!==label)this.mode.data=label;
-    // LSFG draws its own measured rate on the native output.
-    const pair=settings?.fgEngine!=='lsfg' && settings?.frames!==1 && rates?.fps>0 && rates.rendered>rates.fps
+    // Active LSFG draws the same pair itself, on the final output.
+    const pair=(settings.showFps??settings.indicator) && !settings.lsfgActive && rates?.fps>0
       ? rates.fps+' / '+rates.rendered : '';
-    if(this.counter.textContent!==pair)this.counter.textContent=pair;
+    if(counter.textContent!==pair)counter.textContent=pair;
     if(label)this.place(badge,cropX,cropY,false);else badge.remove();
-    if(pair)this.place(this.counter,cropX,cropY,true);else this.counter.remove();
+    if(pair)this.place(counter,cropX,cropY,true);else counter.remove();
   }
   place(badge,cropX,cropY,left){
     const canvas=this.canvas;

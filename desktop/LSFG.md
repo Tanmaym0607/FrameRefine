@@ -2,7 +2,7 @@
 
 FrameRefine uses the installed native engine. Its renderer, neural weights and frame pacing remain in the user's Steam installation. The adapter targets the x64 LosslessScaling.dll frontend version 3.3.0.0 and the exact Lossless.dll digest recorded in LsfgNative.cs. The loader rejects unknown builds.
 
-The managed frontend's P/Invoke metadata supplies the C calling convention, parameter order, callback and return types. The managed ApplyProfileToCore method passes multiplier and target as floats, flow scale as an integer, followed by cursor, presentation and capture options. The worker uses Init, ApplySettings, Activate with a foreground window handle and UnInit. Status 2 with error 0 confirms activation. Status 0 indicates deactivation. A callback is no measurement of achieved frame rate. Use Show preset and FPS to read the engine's own counter.
+The managed frontend's P/Invoke metadata supplies the C calling convention, parameter order, callback and return types. The managed ApplyProfileToCore method passes multiplier and target as floats, flow scale as an integer, followed by cursor, presentation and capture options. The worker uses Init, ApplySettings, Activate with a foreground window handle and UnInit. Status 2 with error 0 confirms activation. Status 0 indicates deactivation. A callback is no measurement of achieved frame rate. Use Show FPS to read the engine's own counter.
 
 | Profile field | Mapping |
 |---|---|

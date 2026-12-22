@@ -469,7 +469,7 @@
       const level=modeIndex[settings.mode];
       const key=[v.currentTime,s.ow,s.oh,s.plane,level,settings.preset,settings.upscale,settings.compare,settings.split,engine.refiner?.hash,engine.networks[level===1?8:16]?.status].join('/');
       if(s.stillKey===key){
-        s.indicator.update(settings.indicator,level,false,s.cropX,s.cropY,settings);
+        s.indicator.update(settings,level,null,s.cropX,s.cropY);
         return;
       }
       s.stillKey=key;
@@ -479,7 +479,7 @@
       engine.device.queue.onSubmittedWorkDone().then(()=>{
         if(s.closed || !v.paused || s.stillKey!==key)return;
         if(!s.output)revealSurface(s);
-        s.indicator.update(settings.indicator,level,false,s.cropX,s.cropY,settings);
+        s.indicator.update(settings,level,null,s.cropX,s.cropY);
         stats={...presentation(s),state:'Paused',reason:settings.upscale===false?'FG on standby':'Enhanced still · '+engine.modelName,mode:settings.upscale===false?'FG':levels[level],
           model:engine.modelName+(s.output?' · Video output':''),adapter:engine.adapter,source:v.videoWidth+' × '+v.videoHeight,
           output:s.ow+' × '+s.oh,rendered:0,interpolating:false};
@@ -533,7 +533,7 @@
           s.engine.resetHistory();
           s.mediaTime=s.lastNumber=undefined;
           stats={...presentation(s),state:'Starting',reason:'Measuring playback after a video change'};
-          s.indicator.update(settings.indicator,FrameRefineEngine.levelFor(settings.mode,s.limit),false,s.cropX,s.cropY,settings);
+          s.indicator.update(settings,FrameRefineEngine.levelFor(settings.mode,s.limit),null,s.cropX,s.cropY);
           report();
         },{signal});
       }
@@ -625,7 +625,7 @@
               if(s.closed || generation!==s.generation)return;
               if(v.paused){still(s);return;}
               if(!s.output)revealSurface(s);
-              s.indicator.update(settings.indicator,level,rate>1.02 && s.confirmed && s.rates,s.cropX,s.cropY,settings);
+              s.indicator.update(settings,level,s.rates,s.cropX,s.cropY);
               const cost=performance.now()-start;
               s.ms=s.ms?s.ms*.85+cost*.15:cost;
             });
@@ -649,7 +649,7 @@
           // A GPU submission by itself does not prove a visible FPS gain.
           const added=Math.max(0,Math.min(extra,actual-inputFps));
           s.confirmed=rate>1.02 && added>=2;
-          s.rates=s.confirmed?{fps:inputFps,rendered:actual}:null;
+          s.rates=actual>0?{fps:inputFps,rendered:actual,generating:s.confirmed}:null;
           if(s.output && s.count>2 && !actual){
             if((s.stalled=(s.stalled||0)+1)>=2){streamFailed.set(v,Date.now()+10000);stop();begin();return;}
           }else s.stalled=0;

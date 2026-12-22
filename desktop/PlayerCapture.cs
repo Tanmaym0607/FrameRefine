@@ -67,7 +67,7 @@ sealed class PlayerCapture : IDisposable
         if(x<0 || y<0 || x+width>item.Size.Width || y+height>item.Size.Height)
             throw new InvalidOperationException("Player dimensions changed");
         crop=new Box(x,y,0,x+width,y+height,1);
-        D3D11.D3D11CreateDevice(null,DriverType.Hardware,DeviceCreationFlags.BgraSupport,
+        D3D11.D3D11CreateDevice(null,Bridge.Isolated?DriverType.Warp:DriverType.Hardware,DeviceCreationFlags.BgraSupport,
             new[]{FeatureLevel.Level_11_0},out device,out context).CheckError();
         try {
             using var dxgi=device.QueryInterface<IDXGIDevice>();
@@ -141,20 +141,23 @@ sealed class PlayerCapture : IDisposable
                 bool allowReduction=upscale();
                 if(!allowReduction)reduced=false;
                 bool inspect=allowReduction && small!=null && inspected++%90==0;
-                bool half=reduced && !inspect;
+                if(inspect){
+                    context.CopySubresourceRegion(staging,0,0,0,0,input,0,crop);
+                    var full=context.Map(staging,0,MapMode.Read,Vortice.Direct3D11.MapFlags.None);
+                    try {reduced=Enlarged(full);}
+                    finally {context.Unmap(staging,0);}
+                }
+                // A paused video sends one frame. Use the same frame after the check.
+                bool half=reduced;
                 var readback=half?small!:staging;
                 if(half){
                     context.CopySubresourceRegion(mipSource!,0,0,0,0,input,0,crop);
                     context.GenerateMips(mipView!);
                     context.CopySubresourceRegion(readback,0,0,0,0,mipSource!,1);
-                }else context.CopySubresourceRegion(staging,0,0,0,0,input,0,crop);
+                }else if(!inspect)context.CopySubresourceRegion(staging,0,0,0,0,input,0,crop);
                 var mapped=context.Map(readback,0,MapMode.Read,Vortice.Direct3D11.MapFlags.None);
                 int rows=half?height/2:height,columns=half?width/2:width;
                 try {
-                    if(inspect){
-                        reduced=Enlarged(mapped);
-                        if(reduced){Consumed();return;}
-                    }
                     // Detect duplicate compositor frames and paused playback
                     // before touching the large buffer shared with WebView2.
                     ulong hash=14695981039346656037;

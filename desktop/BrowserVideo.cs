@@ -46,6 +46,7 @@ sealed class BrowserVideo : IDisposable
 
     public BrowserVideo(PlayerTarget target,DriverType driver=DriverType.Hardware)
     {
+        if(Bridge.Isolated)driver=DriverType.Warp;
         window=target;
         var interop=GraphicsCaptureItem.As<CaptureInterop>();
         var pointer=interop.CreateForWindow(target.Handle,ItemId);

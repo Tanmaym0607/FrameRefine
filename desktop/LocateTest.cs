@@ -29,7 +29,7 @@ static class LocateTest
             }
             checks=video.Checks;
             if(video.Current is {} found)
-                result=new{found.Name,x=found.Video.X,y=found.Video.Y,w=found.Video.Width,h=found.Video.Height,covered=found.Covered()};
+                result=new{found.Name,x=found.Video.X,y=found.Video.Y,w=found.Video.Width,h=found.Video.Height,covered=found.Covered()!=null};
         }catch(Exception e){error=e.ToString();}
         File.WriteAllText(output,JsonSerializer.Serialize(new{error,checks,result}));
     }

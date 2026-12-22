@@ -1,7 +1,7 @@
 name: Browser video detection
 on:
   push:
-    branches: [no-extension]
+    branches: [no-extension, overlay-test]
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,8 +14,28 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
       - run: dotnet publish desktop -c Release -p:NuGetAudit=false -o out -v minimal
-      - run: ./tests/locate.ps1 -App "$PWD/out/FrameRefine.exe"
+      - run: Copy-Item extension out/extension -Recurse
+      - name: Enhanced picture on screen
+        run: ./tests/overlay.ps1 -App "$PWD/out/FrameRefine.exe" -Shots "$PWD/shots"
+      - name: Previous version
+        if: always()
+        run: |
+          git worktree add ../old 91848366
+          foreach($f in 'PlayerCapture','BrowserVideo'){$p="../old/desktop/$f.cs";(Get-Content $p -Raw).Replace('DriverType.Hardware','DriverType.Warp') | Set-Content $p}
+          dotnet publish ../old/desktop -c Release -p:NuGetAudit=false -o ../outold -v minimal
+          Copy-Item ../old/extension ../outold/extension -Recurse
+          ./tests/overlay.ps1 -App (Resolve-Path ../outold/FrameRefine.exe).Path -Label old -Shots "$PWD/shots" -ReportOnly
+      - name: Find videos
+        if: always()
+        run: ./tests/locate.ps1 -App "$PWD/out/FrameRefine.exe"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots
