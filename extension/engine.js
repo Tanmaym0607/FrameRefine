@@ -112,7 +112,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       layout:'auto', vertex:{module,entryPoint:'vertex'},
       fragment:{module,entryPoint:'fragment',targets:[{format}]}
     });
-    await Promise.all(['decode','playerDecode','restoreY','restoreX','compose','clean','edges','edgesFull','reconstruct','motion','history','stabilize'].map(async name => {
+    await Promise.all(['decode','playerDecode',...hdr?['playerPacked']:[],'restoreY','restoreX','compose','clean','edges','edgesFull','reconstruct','motion','history','stabilize'].map(async name => {
       this.pipelines[name] = await this.compile(shaders[name],name);
     }));
     // Eight bits per color hold an SDR picture and take half the bandwidth.
@@ -435,18 +435,19 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       +(width!==ow || height!==oh)]);
     d.queue.writeBuffer(this.uniform,0,this.values);
     const encoder=d.createCommandEncoder(), enc=encoder.beginComputePass();
+    const unpack=opts.player?.packed?'playerPacked':'playerDecode';
     if(this.fgOnly){
       // Keep the source pixels. No reconstruction or history blend.
       this.values.fill(0,3,6);
       this.values[8]=this.values[10]=0;
       d.queue.writeBuffer(this.uniform,0,this.values);
       [this.old,this.current]=[this.current,this.old];
-      this.run(enc,opts.player?'playerKeep':'keep',[external],this.current);
+      this.run(enc,opts.player?opts.player.packed?unpack:'playerKeep':'keep',[external],this.current);
       if(wants)this.measure(enc,this.current);
     }else{
       if(this.restore)this.recover(enc,external);
-      else this.run(enc,opts.player?'playerDecode':'decode',[external],this.raw);
-      if(this.full)this.run(enc,'playerDecode',[external],this.full);
+      else this.run(enc,opts.player?unpack:'decode',[external],this.raw);
+      if(this.full)this.run(enc,unpack,[external],this.full);
     this.run(enc,'clean',[this.raw],this.base);
     for (const step of this.passes) this.runNetworkPass(enc,step);
     this.run(enc,'reconstruct',[this.base,this.prediction,this.highPass,...this.edges],this.restore?.inner||this.fresh);

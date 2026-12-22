@@ -58,6 +58,25 @@ globalThis.FrameRefineShaders = (() => {
     }
     textureStore(dest,p,vec4f(rgb,luma(rgb)));
   `);
+  // The same picture as 10-bit PQ in BT.2020, half the size of scRGB floats.
+  // Written by PlayerCapture.cs for native HDR video. Filters in linear light,
+  // as the sampler does with scRGB.
+  const playerPacked=compute(['sourceImage'], `
+    _=linearSampler;
+    let at=uv*vec2f(textureDimensions(sourceImage))-.5;
+    let corner=vec2i(floor(at));let part=at-floor(at);
+    let top=mix(light(corner),light(corner+vec2i(1,0)),part.x);
+    let low=mix(light(corner+vec2i(0,1)),light(corner+vec2i(1,1)),part.x);
+    var rgb=mat3x3f(1.34357825,-.06529745,.00282179, -.28217967,1.07578792,-.01959849, -.06139858,-.01049046,1.0167767)
+      *mix(top,low,part.y)*125./max(1.,u.white);
+    let mag=abs(rgb);
+    rgb=sign(rgb)*select(12.92*mag,1.055*pow(mag,vec3f(1./2.4))-.055,mag>vec3f(.0031308));
+    textureStore(dest,p,vec4f(rgb,luma(rgb)));
+  `,`fn light(xy:vec2i)->vec3f{
+    // SMPTE ST 2084, 1.0 = 10000 nits.
+    let v=pow(read(sourceImage,xy).rgb,vec3f(1./78.84375));
+    return pow(max(v-.8359375,vec3f(0.))/(18.8515625-18.6875*v),vec3f(1./.1593017578125));
+  }`);
   // Undo a browser's enlargement, one axis at a time. The weights come from
   // restore.js. Works on gamma coded colors, as the browser did.
   const undo=(vertical)=>common+`
@@ -1039,6 +1058,6 @@ globalThis.FrameRefineShaders = (() => {
     }
     return shaders;
   }
-  return {residual,decode,playerDecode,restoreY:undo(true),restoreX:undo(false),compose,clean,network,stages,ensemble,edges:edges(false),edgesFull:edges(true),reconstruct,motion,history,stabilize,present,
+  return {residual,decode,playerDecode,playerPacked,restoreY:undo(true),restoreX:undo(false),compose,clean,network,stages,ensemble,edges:edges(false),edgesFull:edges(true),reconstruct,motion,history,stabilize,present,
     frameGen:{fgSmall,fgHalf,fgTop:search('top'),fgMid:search('mid'),fgLast:search('last'),fgCut,fgTidy,fgMoment},fgFinish,fgShow};
 })();

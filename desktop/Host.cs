@@ -27,7 +27,7 @@ record Options(string Mode="balanced", string Preset="detail", string Power="ac"
 
 record Metrics(string State, string Reason="", string Source="", string Output="", double Fps=0, double Rendered=0,
     double Ms=0, string Mode="", string Model="", bool Hdr=false, int Refresh=0, string Adapter="", bool Interpolating=false,
-    string Viewport="",string Path="",int Generated=0,string Client="",bool Fullscreen=false,bool Focused=false,bool Playing=false);
+    string Viewport="",string Path="",int Generated=0,string Client="",bool Fullscreen=false,bool Focused=false,bool Playing=false,string Timing="");
 record Message(string Type, Options? Settings, double Score, Metrics? Stats, PlayerBounds? Bounds, string? Field=null, JsonElement Value=default, bool? Scaled=null);
 record State(Options Settings,bool Online,bool Enabled,bool Selected,Metrics? Stats,Residual? Residual,DisplayInfo? Display,bool LsfgActive,string LsfgStatus,ScaleInfo? Scale=null,int ScaleRequest=0,bool ScaleOn=false);
 record ScaleInfo(bool On,int Count,string Notice);
@@ -318,6 +318,8 @@ sealed class Coordinator
     // The last connection state, for troubleshooting. No page or video names.
     long statusAt;
     public string CaptureStatus {get;set;}="";
+    // Where frames go on the way from the capture to the display, once a second.
+    public string Pipeline {get;set;}="";
     // The latest changes of the browser picture, oldest first.
     public sealed record Step(string Time,string Picture,string Area,string Reason);
     readonly Queue<Step> history=new();
@@ -335,10 +337,10 @@ sealed class Coordinator
         statusAt=Environment.TickCount64;
         try {
             File.WriteAllText(Path.Combine(Bridge.Folder,"browser-status.json"),JsonSerializer.Serialize(new{
-                time=DateTime.Now.ToString("HH:mm:ss"),capture=CaptureStatus,app=typeof(Coordinator).Assembly.GetName().Version?.ToString(3),
+                time=DateTime.Now.ToString("HH:mm:ss"),capture=CaptureStatus,pipeline=Pipeline,app=typeof(Coordinator).Assembly.GetName().Version?.ToString(3),
                 Enabled,Settings.Suspended,Online,browsers=clients.Values.Select(r=>new{
                     r.Browser,r.Score,r.Reported,inUse=InUse(r),r.Scaled,window=r.Window!=IntPtr.Zero,age=Environment.TickCount64-r.At,
-                    r.Stats?.State,r.Stats?.Reason,r.Stats?.Client,r.Stats?.Source,r.Stats?.Output,r.Stats?.Mode,r.Stats?.Path,r.Stats?.Fps,r.Stats?.Rendered}),
+                    r.Stats?.State,r.Stats?.Reason,r.Stats?.Client,r.Stats?.Source,r.Stats?.Output,r.Stats?.Mode,r.Stats?.Path,r.Stats?.Fps,r.Stats?.Rendered,r.Stats?.Ms,r.Stats?.Refresh,r.Stats?.Timing}),
                 history
             },Bridge.Json));
             return true;

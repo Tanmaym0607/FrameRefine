@@ -1,5 +1,6 @@
-// Local WebView2 renderer. A single shared buffer is owned by the producer
-// until a frame message, and returned immediately after the texture upload.
+// Local WebView2 renderer. The shared buffer holds a few pictures. Each frame
+// message names the slot that it owns, and "consumed" returns the slot right
+// after the upload, so that capture, upload and rendering overlap.
 (() => {
   const bridge=window.chrome?.webview;
   if(!bridge)return;
@@ -12,10 +13,12 @@
   bridge.addEventListener('sharedbufferreceived',async e=>{
     const memory=e.getBuffer();
     const {width,height,hdr,white,nativeWidth,nativeHeight,browser}=e.additionalData;
+    const slotBytes=width*height*(hdr?8:4);
     const engine=await FrameRefineEngine.create(canvas,hdr,fault);
     const source={videoWidth:width,videoHeight:height};
     let texture,player,grid,warmup,uploadW,uploadH;
-    let last,interval=1000/30,tick=0,hz=60,measured=0,skips=0,received=0;
+    let last,interval=1000/30,known=0,odd=0,fastUntil=0,tick=0,hz=60,measured=0,uploading=0,skips=0,received=0;
+    let lastDone=0,lastSlot=0,dropped=0,missing=0,count=0;
     let rates,prevExtra=0;
     let levelCap=3,effort=2,lastReport=0,prevCount=0,good=0,selected;
     let waiting,current,arrived=0,drawn='',shape,split;
@@ -44,8 +47,13 @@
       return v<=.0031308?12.92*v:1.055*Math.min(v,64)**(1/2.4)-.055;
     }):Float32Array.from({length:256},(_,i)=>i/255);
     const pixels=!browser?null:hdr?new Uint16Array(memory):new Uint8Array(memory);
+    const release=data=>send('consumed',{slot:data.slot});
+    // One picture on the GPU and one behind it. With only one, the GPU waits
+    // for every upload, and a 60 FPS source falls behind at once.
+    const room=()=>(engine.pending||0)<2;
     function samples(count){
-      const line=(n,at)=>Float64Array.from({length:n},(_,i)=>codes[pixels[at(i)*4+1]]);
+      const from=lastSlot*width*height*4+1;
+      const line=(n,at)=>Float64Array.from({length:n},(_,i)=>codes[pixels[at(i)*4+from]]);
       const spot=(n,k,to)=>Math.floor(n*(.08+to*k/(count-1)));
       return {columns:Array.from({length:count},(_,k)=>{const x=spot(width,k,.84);return line(height,y=>y*width+x);}),
         rows:Array.from({length:count},(_,k)=>{const y=spot(height,k,.8);return line(width,x=>y*width+x);})};
@@ -101,7 +109,7 @@
       }
       tick=now;
       if(rates && now-lastReport>1500){rates=null;indicator.counter.remove();}
-      if(waiting && !engine.busy)render(waiting);
+      if(waiting && room())render(waiting);
       // The refresh time is even. The moment this script runs is not.
       engine.interpolate(now);
       requestAnimationFrame(refresh);
@@ -136,7 +144,7 @@
       }
       if(event.data.still){current={...event.data.settings,split};return;}
       if(!event.data.timestamp)return;
-      const {timestamp,settings,half,factor=1}=event.data;
+      const {timestamp,settings,half,factor=1,packed=false,lost=0}=event.data;
       if(split!==undefined)settings.split=split;
       const wanted=FrameRefineEngine.levelFor(settings.mode,levelCap);
       if(browser)remember(settings.upscale===false?'fg':wanted);
@@ -144,63 +152,96 @@
       current=settings;arrived=performance.now();drawn='';
       lastFactor=factor;
       setGrid(settings,half,factor);
-      if(shape!==half){
+      const layout=half+'/'+packed;
+      if(shape!==layout){
         texture?.destroy();
-        shape=half;
+        shape=layout;
         uploadW=half?width/2:width;
         uploadH=half?height/2:height;
         texture=engine.device.createTexture({size:[uploadW,uploadH],
-          format:hdr?'rgba16float':'bgra8unorm',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING});
-        player={view:texture.createView()};
+          format:packed?'rgb10a2unorm':hdr?'rgba16float':'bgra8unorm',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING});
+        player={view:texture.createView(),packed};
       }
       const key=[settings.mode,settings.preset,grid,settings.upscale,settings.fgEngine,settings.frames,settings.dynamicFps].join('/');
       if(selected!==key){
         rates=null;lastReport=0;prevCount=engine.submitted||0;prevExtra=engine.extra||0;
         selected=key;levelCap=3;effort=2;engine.resetHistory();warmup=true;
       }
-      const delta=(timestamp-last)/1000;
-      if(delta>3 && delta<145)interval=.85*interval+.15*delta;
-      else{
+      // The capture says how many pictures it lost before this one. Without
+      // that, a 60 FPS source that loses every second picture looks like 30,
+      // gets the slower path for 30 FPS video, and never recovers.
+      const gap=(timestamp-last)/1000,delta=gap/(1+lost);
+      missing+=lost;
+      if(lost)engine.pressure?.(2);
+      if(delta>3 && delta<145){
+        // Learn a new rate within a few frames, then follow it slowly.
+        odd=known && Math.abs(delta-interval)>.35*interval?odd+1:0;
+        if(odd>3)known=odd=0;
+        known++;
+        const share=Math.max(.1,1/known);
+        interval=(1-share)*interval+share*delta;
+        if(interval<22)fastUntil=performance.now()+3000;
+      }
+      if(!(gap>3 && gap<145)){
         engine.resetHistory();
         // A pause is not a slow second. Short holds keep the counter running.
-        if(!(delta<1200)){rates=null;lastReport=0;prevCount=engine.submitted||0;prevExtra=engine.extra||0;}
+        if(!(gap<1200)){known=0;rates=null;lastReport=0;prevCount=engine.submitted||0;prevExtra=engine.extra||0;}
       }
       last=timestamp;
       received++;
       // Keep a frame that arrives early. A paused video sends no other one.
-      if(engine.busy){skips++;if(waiting)engine.pressure?.(2);waiting=event.data;return;}
+      if(!room()){
+        if(waiting){skips++;dropped++;engine.pressure?.(2);release(waiting);}
+        waiting=event.data;
+        return;
+      }
+      if(waiting){skips++;dropped++;release(waiting);}
       render(event.data);
     });
-    function render({settings}){
+    function render(data){
+      const {settings,slot=0,packed}=data;
       waiting=null;
       const start=performance.now();
       if(!lastReport)lastReport=start;
       const level=levelNow(settings.mode);
       const rate=FrameRefineEngine.rateFor(settings,hz,interval);
+      lastSlot=slot;
       look(settings);
       try {
-        engine.device.queue.writeTexture({texture},memory,{bytesPerRow:uploadW*(hdr?8:4)},
+        engine.device.queue.writeTexture({texture},memory,{offset:slot*slotBytes,bytesPerRow:uploadW*(hdr && !packed?8:4)},
           [uploadW,uploadH]);
-      }finally{send('consumed');}
-      engine.process(source,{upscale:settings.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,captured:captured(),restore:plan,rate,interval,dynamic:settings.frames===0,compare:settings.compare,split:settings.split,
+      }finally{release(data);}
+      const uploaded=performance.now();
+      uploading=uploading?.9*uploading+.1*(uploaded-start):uploaded-start;
+      count++;
+      // Until the rate is known, use the path that keeps up with 60 FPS.
+      engine.process(source,{fastSource:known<6 || start<fastUntil,upscale:settings.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,captured:captured(),restore:plan,rate,interval,dynamic:settings.frames===0,compare:settings.compare,split:settings.split,
         stable:settings.mode==='max' && settings.preset==='stability',player,white,nativeFit:!!nativeWidth});
       engine.device.queue.onSubmittedWorkDone().then(()=>{
         const now=performance.now();
-        measured=measured?.82*measured+.18*(now-start):now-start;
+        // The time for this picture, without the wait for the one before it.
+        const cost=now-Math.max(uploaded,lastDone);
+        lastDone=now;
+        measured=measured?.82*measured+.18*cost:cost;
         indicator.update(settings,level,rates);
         send('shown');
-        if(waiting && !engine.busy)render(waiting);
+        if(waiting && room())render(waiting);
         // A gap in playback clears the interval while this frame is in flight.
         if(!lastReport || now-lastReport<1000)return;
-        const rendered=Math.round((engine.submitted-prevCount)*1000/(now-lastReport));
+        const seconds=(now-lastReport)/1000;
+        const rendered=Math.round((engine.submitted-prevCount)/seconds);
         const fps=Math.round(1000/interval);
         rates={fps,rendered,generating:rate>1.02 && engine.generating && engine.extra>prevExtra && rendered>fps};
         prevExtra=engine.extra||0;
         send('stats',{metrics:{state:'Active',reason:found(),source:source.videoWidth+' × '+source.videoHeight,output:width+' × '+height,
           adapter:engine.adapter,mode:settings.upscale===false?'FG':FrameRefineEngine.modes[level],refresh:hz,
           fps,rendered,ms:Math.round(measured*10)/10,
+          timing:'real '+(count/seconds).toFixed(1)+'/s, lost before upload '+missing+', skipped '+dropped+
+            ', upload '+uploading.toFixed(1)+' ms, render '+measured.toFixed(1)+' ms, '+(player.packed?'10-bit':hdr?'16-bit':'8-bit')+
+            ', views '+engine.views+', saving '+(engine.relief||0),
           hdr,interpolating:rates.generating,
           model:engine.modelName}});
+        count=missing=dropped=0;
         if(browser && !warmup && settings.upscale!==false){
           // Frames wait behind the page's own work, so watch skips as well.
           if(measured>interval*.8 || skips>received*.15){

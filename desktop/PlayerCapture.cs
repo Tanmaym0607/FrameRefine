@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Vortice.Direct3D;
@@ -16,6 +18,10 @@ namespace FrameRefine;
 
 // Capture only the player HWND. The enhancement is presented by a separate
 // window so neither the dashboard nor previous output enter the input stream.
+// Three steps overlap, so that a 60 FPS source stays at 60 while each of them
+// takes less than a frame: the capture callback only starts a GPU copy, a
+// reader thread waits for it and fills a slot of the shared buffer, and the
+// page uploads that slot and gives it back.
 sealed class PlayerCapture : IDisposable
 {
     [ComImport, Guid("3628E81B-3CAC-4C60-B7F4-23CE0E0C3356"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -31,30 +37,70 @@ sealed class PlayerCapture : IDisposable
     readonly IDirect3DDevice runtimeDevice;
     readonly Direct3D11CaptureFramePool pool;
     readonly GraphicsCaptureSession session;
-    readonly Texture staging;
-    readonly Texture? mipSource,small;
+    // A copy on its way from the GPU. Small holds the same picture at half size.
+    sealed class Shot(Texture full):IDisposable
+    {
+        public readonly Texture Full=full;
+        public Texture? Small;
+        public readonly AutoResetEvent Done=new(false);
+        public long Time,Started;
+        // Half: only the small copy was made.
+        public bool Inspect,Half;
+        public void Dispose(){Full.Dispose();Small?.Dispose();Done.Dispose();}
+    }
+    public const int Slots=3;
+    readonly Shot[] shots=new Shot[3];
+    // Free, and waiting for the reader with the oldest first.
+    readonly Queue<Shot> free=new();
+    readonly LinkedList<Shot> queued=new();
+    readonly AutoResetEvent work=new(false),returned=new(false);
+    readonly Thread reader;
+    readonly object slotGate=new();
+    int usedSlots;
+    readonly long[] sentAt=new long[Slots];
+    readonly HdrPacker? packer;
+    readonly ID3D11DeviceContext3? signals;
+    readonly Texture? mipSource;
     readonly ID3D11ShaderResourceView? mipView;
     readonly Box crop;
     readonly IntPtr output;
-    readonly int width,height,bpp;
-    readonly Action<long,bool,double> notify;
+    readonly int width,height,bpp,slotBytes;
+    public readonly record struct Delivery(long Time,bool Half,double Factor,int Slot,int Lost,bool Packed);
+    readonly Action<Delivery> notify;
     readonly bool native,browser;
     double factor=1,seen=-1;
-    bool reduced;
-    int inspected;
+    volatile bool reduced;
+    int inspected,lost,unseen;
+    // The share of window updates that bring a new picture.
+    double news=1;
     public volatile bool Paused;
     readonly Action<string> error;
-    bool closed;
-    int pending;
-    Texture? latest;
-    long latestTime;
-    volatile bool waiting;
-    ulong signature;
+    volatile bool closed;
+    ulong signature,lastHash;
+    // Counters for browser-status.json, since the last Report().
+    int arrived,same,delivered,dropped;
+    double readMs,returnMs;
+    long reported=Stopwatch.GetTimestamp();
+    string adapter="";
+    static double Since(long start)=>Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+    // What the capture did since the last call. "arrived" counts every update of
+    // the window, "same" those without a new picture.
+    public string Report()
+    {
+        lock(slotGate){
+            double seconds=Math.Max(.001,Since(reported)/1000);
+            reported=Stopwatch.GetTimestamp();
+            string text=FormattableString.Invariant($"arrived {arrived/seconds:0.0}/s, same {same/seconds:0.0}/s, delivered {delivered/seconds:0.0}/s, lost {dropped/seconds:0.0}/s, read {readMs/Math.Max(1,delivered):0.0} ms, page {returnMs/Math.Max(1,delivered):0.0} ms, {width}x{height} {(packer!=null?"10-bit":bpp==8?"16-bit":"8-bit")}{(reduced?" half":"")} from {adapter}");
+            arrived=same=delivered=dropped=0;
+            readMs=returnMs=0;
+            return text;
+        }
+    }
     static readonly Guid ItemId=new("79C3F95B-31F7-4EC2-A464-632EF5D30760");
     static readonly Guid TextureId=new("6F15AAF2-D208-4E89-9AB4-489535D34F9C");
 
     readonly Func<bool> upscale;
-    public PlayerCapture(PlayerTarget target,IntPtr output,Func<bool> upscale,Action<long,bool,double> notify,Action<string> error)
+    public PlayerCapture(PlayerTarget target,IntPtr output,Func<bool> upscale,Action<Delivery> notify,Action<string> error)
     {
         native=target.NativeVideo;
         browser=!native && PlayerTarget.BrowserWindow(target.Handle);
@@ -65,6 +111,7 @@ sealed class PlayerCapture : IDisposable
         width=target.Video.Width;
         height=target.Video.Height;
         bpp=target.Hdr?8:4;
+        slotBytes=checked(width*height*bpp);
         var interop=GraphicsCaptureItem.As<CaptureInterop>();
         var pointer=interop.CreateForWindow(target.Handle,ItemId);
         GraphicsCaptureItem item;
@@ -82,15 +129,25 @@ sealed class PlayerCapture : IDisposable
             Marshal.ThrowExceptionForHR(CreateDirect3D11DeviceFromDXGIDevice(dxgi.NativePointer,out var inspectable));
             try {runtimeDevice=MarshalInterface<IDirect3DDevice>.FromAbi(inspectable);}
             finally {Marshal.Release(inspectable);}
-            staging=device.CreateTexture2D(new Texture2DDescription {
+            using(var card=dxgi.GetAdapter())adapter=card.Description.Description;
+            // The copy must not wait behind a long shader on the same GPU.
+            try{dxgi.GPUThreadPriority=7;}catch(Exception e){Players.Trace("Capture priority "+e.Message);}
+            signals=context.QueryInterfaceOrNull<ID3D11DeviceContext3>();
+            // Native HDR video is 10-bit PQ already. Send it that way instead of as
+            // half floats, which take twice the bandwidth at every step.
+            if(native && target.Hdr)
+                try{packer=new HdrPacker(device,context,width,height);}
+                catch(Exception e){Players.Trace("HDR packing unavailable "+e.Message);}
+            var desc=new Texture2DDescription {
                 Width=(uint)width,Height=(uint)height,MipLevels=1,ArraySize=1,
-                Format=target.Hdr?Format.R16G16B16A16_Float:Format.B8G8R8A8_UNorm,
+                Format=packer!=null?Format.R10G10B10A2_UNorm:target.Hdr?Format.R16G16B16A16_Float:Format.B8G8R8A8_UNorm,
                 Usage=ResourceUsage.Staging,CPUAccessFlags=CpuAccessFlags.Read,SampleDescription=new SampleDescription(1,0)
-            });
-            if(!target.NativeVideo && width>=1600 && height>=900 && width%2==0 && height%2==0){
-                var desc=staging.Description;
+            };
+            for(int i=0;i<shots.Length;i++)free.Enqueue(shots[i]=new Shot(device.CreateTexture2D(desc)));
+            // A browser picture always goes at full size. See Deliver.
+            if(!native && !browser && width>=1600 && height>=900 && width%2==0 && height%2==0){
                 desc.Width/=2;desc.Height/=2;
-                small=device.CreateTexture2D(desc);
+                foreach(var shot in shots)shot.Small=device.CreateTexture2D(desc);
                 desc.Width*=2;desc.Height*=2;
                 desc.Usage=ResourceUsage.Default;
                 desc.BindFlags=BindFlags.ShaderResource|BindFlags.RenderTarget;
@@ -100,14 +157,35 @@ sealed class PlayerCapture : IDisposable
                 mipSource=device.CreateTexture2D(desc);
                 mipView=device.CreateShaderResourceView(mipSource);
             }
+            reader=new Thread(Read){IsBackground=true,Name="Capture reader",Priority=ThreadPriority.AboveNormal};
+            reader.Start();
             pool=Direct3D11CaptureFramePool.CreateFreeThreaded(runtimeDevice,
-                target.Hdr?DirectXPixelFormat.R16G16B16A16Float:DirectXPixelFormat.B8G8R8A8UIntNormalized,2,item.Size);
+                target.Hdr?DirectXPixelFormat.R16G16B16A16Float:DirectXPixelFormat.B8G8R8A8UIntNormalized,3,item.Size);
             session=pool.CreateCaptureSession(item);
             session.IsCursorCaptureEnabled=false;
             BrowserVideo.HideBorder(session);
+            EveryUpdate(session);
             pool.FrameArrived+=Arrived;
             session.StartCapture();
         }catch{Dispose();throw;}
+    }
+
+    // Windows 11 24H2 limits a capture to about 60 updates a second unless told
+    // otherwise. On a 144 or 165 Hz display that drops frames of a 60 FPS video,
+    // because the limit is rounded up to whole refreshes: 48 or 55 a second.
+    static unsafe void EveryUpdate(GraphicsCaptureSession session)
+    {
+        try {
+            var id=new Guid("67C0EA62-1F85-5061-925A-239BE0AC09CB");
+            var native=((IWinRTObject)session).NativeObject.ThisPtr;
+            if(Marshal.QueryInterface(native,in id,out var pointer)!=0)return;
+            try {
+                // IUnknown (3), IInspectable (3), get_MinUpdateInterval, put_MinUpdateInterval
+                var put=(delegate* unmanaged[Stdcall]<IntPtr,long,int>)(*(void***)pointer)[7];
+                int result=put(pointer,TimeSpan.TicksPerMillisecond);
+                if(result<0)Players.Trace("Capture interval "+result.ToString("x"));
+            }finally{Marshal.Release(pointer);}
+        }catch(Exception e){Players.Trace("Capture interval "+e.Message);}
     }
 
     // How much smaller the working picture can be. A browser enlarges the video
@@ -150,98 +228,174 @@ sealed class PlayerCapture : IDisposable
             if(closed)return;
             try {
                 using var frame=sender.TryGetNextFrame();
-                if(frame==null || Paused || frame.ContentSize.Width<crop.Right || frame.ContentSize.Height<crop.Bottom)return;
+                if(frame==null)return;
+                Interlocked.Increment(ref arrived);
+                if(Paused || frame.ContentSize.Width<crop.Right || frame.ContentSize.Height<crop.Bottom)return;
                 using var surface=frame.Surface;
                 var access=surface.As<Access>();
                 using var input=new Texture(access.GetInterface(TextureId));
-                long time=frame.SystemRelativeTime.Ticks/10;
-                if(Interlocked.CompareExchange(ref pending,1,0)!=0){
-                    // The renderer is busy. Keep the newest picture, because a
-                    // paused video sends nothing after it.
-                    latest??=device.CreateTexture2D(new Texture2DDescription {
-                        Width=(uint)width,Height=(uint)height,MipLevels=1,ArraySize=1,Format=staging.Description.Format,
-                        Usage=ResourceUsage.Default,SampleDescription=new SampleDescription(1,0)});
-                    context.CopySubresourceRegion(latest,0,0,0,0,input,0,crop);
-                    latestTime=time;waiting=true;
-                    return;
+                if(!free.TryDequeue(out var shot)){
+                    // The reader is behind. Replace the newest picture that it has not
+                    // started, because a paused video sends nothing after this one.
+                    if(queued.Last==null)return;
+                    shot=queued.Last.Value;
+                    queued.RemoveLast();
+                    unseen++;
                 }
-                waiting=false;
-                Deliver(input,crop,time);
+                shot.Time=frame.SystemRelativeTime.Ticks/10;
+                shot.Started=Stopwatch.GetTimestamp();
+                Copy(input,shot);
+                queued.AddLast(shot);
+                work.Set();
             } catch(Exception ex){error(ex.Message);}
         }
     }
-    public void Consumed()
-    {
-        Interlocked.Exchange(ref pending,0);
-        if(waiting)ThreadPool.QueueUserWorkItem(_=>{
-            lock(gate){
-                if(closed || !waiting || Paused || Interlocked.CompareExchange(ref pending,1,0)!=0)return;
-                waiting=false;
-                try {Deliver(latest!,new Box(0,0,0,width,height,1),latestTime);}
-                catch(Exception ex){error(ex.Message);}
-            }
-        });
-    }
-    void Free()=>Interlocked.Exchange(ref pending,0);
 
-    unsafe void Deliver(Texture input,Box crop,long time)
+    // Starts the copy and returns. Shot.Done tells the reader when it is ready.
+    void Copy(Texture input,Shot shot)
     {
-                bool allowReduction=!native && upscale();
-                if(!allowReduction){reduced=false;factor=1;inspected=0;}
-                bool inspect=allowReduction && inspected++%90==0;
-                if(inspect){
-                    context.CopySubresourceRegion(staging,0,0,0,0,input,0,crop);
-                    var full=context.Map(staging,0,MapMode.Read,Vortice.Direct3D11.MapFlags.None);
-                    double next;
-                    try {next=Shrinkable(full);}
-                    finally {context.Unmap(staging,0);}
-                    // Follow scene changes only when two checks agree.
-                    if(next==0)inspected=80;
-                    else if(seen<0 || next==seen)factor=next;
-                    if(next>0)seen=next;
-                    // The renderer needs every pixel to undo a browser's enlargement.
-                    reduced=small!=null && factor>=2 && !browser;
+        bool allowReduction=!native && upscale();
+        if(!allowReduction){reduced=false;factor=1;inspected=0;}
+        shot.Inspect=allowReduction && inspected++%90==0;
+        shot.Half=!shot.Inspect && reduced && shot.Small!=null;
+        if(packer!=null){
+            packer.Pack(input,crop);
+            context.CopyResource(shot.Full,packer.Result);
+        }else if(!shot.Half)context.CopySubresourceRegion(shot.Full,0,0,0,0,input,0,crop);
+        if(shot.Small!=null && (shot.Inspect || shot.Half)){
+            context.CopySubresourceRegion(mipSource!,0,0,0,0,input,0,crop);
+            context.GenerateMips(mipView!);
+            context.CopySubresourceRegion(shot.Small,0,0,0,0,mipSource!,1);
+        }
+        shot.Done.Reset();
+        if(signals!=null)signals.Flush1(ContextType.All,shot.Done.SafeWaitHandle.DangerousGetHandle());
+        else context.Flush();
+    }
+
+    void Read()
+    {
+        while(!closed){
+            work.WaitOne();
+            while(!closed){
+                Shot shot;
+                lock(gate){
+                    if(queued.First==null)break;
+                    shot=queued.First.Value;
+                    queued.RemoveFirst();
                 }
-                // A paused video sends one frame. Use the same frame after the check.
-                bool half=reduced;
-                var readback=half?small!:staging;
-                if(half){
-                    context.CopySubresourceRegion(mipSource!,0,0,0,0,input,0,crop);
-                    context.GenerateMips(mipView!);
-                    context.CopySubresourceRegion(readback,0,0,0,0,mipSource!,1);
-                }else if(!inspect)context.CopySubresourceRegion(staging,0,0,0,0,input,0,crop);
-                var mapped=context.Map(readback,0,MapMode.Read,Vortice.Direct3D11.MapFlags.None);
-                int rows=half?height/2:height,columns=half?width/2:width;
                 try {
-                    // Detect duplicate compositor frames and paused playback
-                    // before touching the large buffer shared with WebView2.
-                    ulong hash=14695981039346656037;
-                    for(int y=5;y<rows;y+=17){
-                        byte* src=(byte*)mapped.DataPointer+y*mapped.RowPitch;
-                        for(int x=7;x<columns;x+=23)
-                            hash=(hash^*(uint*)(src+x*bpp))*1099511628211;
-                    }
-                    if(signature==hash){Free();return;}
-                    signature=hash;
-                    int bytes=columns*bpp;
-                    for(int y=0;y<rows;y++)
-                        Buffer.MemoryCopy((byte*)mapped.DataPointer+y*mapped.RowPitch,(byte*)output+y*bytes,bytes,bytes);
-                }finally{context.Unmap(readback,0);}
-                notify(time,half,factor);
+                    // Without the event, Map below waits for the GPU instead.
+                    if(signals!=null)shot.Done.WaitOne(200);
+                    Deliver(shot);
+                }catch(Exception ex){if(!closed)error(ex.Message);}
+                lock(gate)free.Enqueue(shot);
+            }
+        }
+    }
+
+    MappedSubresource Map(Texture texture)
+    {
+        lock(gate)return context.Map(texture,0,MapMode.Read,Vortice.Direct3D11.MapFlags.None);
+    }
+    void Unmap(Texture texture){lock(gate)context.Unmap(texture,0);}
+
+    unsafe void Deliver(Shot shot)
+    {
+        bool half=shot.Half;
+        if(shot.Inspect){
+            var full=Map(shot.Full);
+            double next;
+            try {next=Shrinkable(full);}
+            finally {Unmap(shot.Full);}
+            // Follow scene changes only when two checks agree.
+            if(next==0)inspected=80;
+            else if(seen<0 || next==seen)factor=next;
+            if(next>0)seen=next;
+            // The renderer needs every pixel to undo a browser's enlargement.
+            half=reduced=shot.Small!=null && factor>=2;
+        }
+        double scale=factor;
+        var readback=half?shot.Small!:shot.Full;
+        int size=packer!=null?4:bpp;
+        var mapped=Map(readback);
+        int rows=half?height/2:height,columns=half?width/2:width;
+        int slot;
+        try {
+            // Detect duplicate compositor frames and paused playback
+            // before touching the large buffer shared with WebView2.
+            ulong hash=14695981039346656037;
+            for(int y=5;y<rows;y+=17){
+                byte* src=(byte*)mapped.DataPointer+y*mapped.RowPitch;
+                for(int x=7;x<columns;x+=23)
+                    hash=(hash^*(uint*)(src+x*size))*1099511628211;
+            }
+            bool fresh=lastHash!=hash;
+            lastHash=hash;
+            news=.95*news+(fresh?.05:0);
+            if(signature==hash){Interlocked.Increment(ref same);return;}
+            while((slot=Take())<0){
+                // Every slot is still with the page. Move on to a newer picture.
+                lock(gate)if(queued.Count>0){if(fresh)lost++;return;}
+                if(closed)return;
+                returned.WaitOne(20);
+            }
+            signature=hash;
+            int bytes=columns*size;
+            byte* target=(byte*)output+(long)slot*slotBytes;
+            if(mapped.RowPitch==bytes)Buffer.MemoryCopy((void*)mapped.DataPointer,target,(long)bytes*rows,(long)bytes*rows);
+            else for(int y=0;y<rows;y++)
+                Buffer.MemoryCopy((byte*)mapped.DataPointer+y*mapped.RowPitch,target+(long)y*bytes,bytes,bytes);
+        }finally{Unmap(readback);}
+        int gone;
+        lock(gate){gone=lost+(int)Math.Round(unseen*news);lost=unseen=0;}
+        lock(slotGate){
+            delivered++;
+            dropped+=gone;
+            readMs+=Since(shot.Started);
+            sentAt[slot]=Stopwatch.GetTimestamp();
+        }
+        notify(new(shot.Time,half,scale,slot,gone,packer!=null));
+    }
+    int Take()
+    {
+        lock(slotGate){
+            for(int i=0;i<Slots;i++)if((usedSlots&1<<i)==0){
+                usedSlots|=1<<i;
+                sentAt[i]=0;
+                return i;
+            }
+            return -1;
+        }
+    }
+    // The page has uploaded this slot, or skipped it.
+    public void Consumed(int slot)
+    {
+        if(slot is <0 or >=Slots)return;
+        lock(slotGate){
+            if((usedSlots&1<<slot)!=0 && sentAt[slot]!=0)returnMs+=Since(sentAt[slot]);
+            usedSlots&=~(1<<slot);
+        }
+        returned.Set();
     }
     public void Dispose()
     {
         lock(gate){if(closed)return;closed=true;}
         if(pool!=null)pool.FrameArrived-=Arrived;
+        // The reader writes to memory that the caller releases after this.
+        work.Set();returned.Set();
+        if(reader?.IsAlive==true)reader.Join();
+        // The GPU still signals the copies that it has not finished.
+        if(signals!=null)foreach(var shot in queued)shot.Done.WaitOne(100);
         session?.Dispose();
         pool?.Dispose();
+        packer?.Dispose();
         mipView?.Dispose();
         mipSource?.Dispose();
-        small?.Dispose();
-        latest?.Dispose();
-        staging?.Dispose();
+        foreach(var shot in shots)shot?.Dispose();
+        signals?.Dispose();
         runtimeDevice?.Dispose();
         context?.Dispose();
         device?.Dispose();
+        work.Dispose();returned.Dispose();
     }
 }

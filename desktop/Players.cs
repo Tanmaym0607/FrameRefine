@@ -239,8 +239,8 @@ sealed class Players : IDisposable
             // A browser video that moved or went away keeps its renderer for a
             // while. Starting one takes longer than finding the video again.
             if(overlay!=null && (next!=overlay.Target || overlay.Parked)){
-                if(!overlay.Movable || !owner.Enabled || chosen!=null || native!=null || !(next==null?overlay.Waiting<8000:
-                    next.Handle==overlay.Target.Handle && !next.NativeVideo))Stop();
+                if(!overlay.Movable || !owner.Enabled || chosen!=null || !(next==null?overlay.Waiting<8000:
+                    next.Handle==overlay.Target.Handle && next.NativeVideo==overlay.Target.NativeVideo))Stop();
                 else if(next==null)overlay.Park();
                 else{
                     Trace(next.ToString());
@@ -319,7 +319,7 @@ sealed class PlayerOverlay:Form
     // The video is gone for now. Hidden, without a capture.
     public bool Parked {get;private set;}
     public long Waiting=>Parked?Environment.TickCount64-parkedAt:0;
-    public bool Movable=>inBrowser && !closed && Failure==null && view.CoreWebView2!=null;
+    public bool Movable=>(inBrowser || Target.NativeVideo) && !closed && Failure==null && view.CoreWebView2!=null;
     public void Conceal()
     {
         Opacity=0;
@@ -422,7 +422,7 @@ sealed class PlayerOverlay:Form
                     int width=Target.Video.Width,height=Target.Video.Height;
                     // The page that used the old one is gone.
                     buffer?.Dispose();
-                    buffer=core.Environment.CreateSharedBuffer(checked((ulong)width*(ulong)height*(Target.Hdr?8UL:4UL)));
+                    buffer=core.Environment.CreateSharedBuffer(checked((ulong)width*(ulong)height*(Target.Hdr?8UL:4UL)*PlayerCapture.Slots));
                     core.PostSharedBufferToScript(buffer,CoreWebView2SharedBufferAccess.ReadOnly,
                         JsonSerializer.Serialize(new {width,height,hdr=Target.Hdr,white=Target.WhiteScale,nativeWidth=Target.InputWidth,nativeHeight=Target.InputHeight,browser=inBrowser}));
                     break;
@@ -432,10 +432,10 @@ sealed class PlayerOverlay:Form
                     void Now(Action action)=>Post(()=>{if(current==round)action();});
                     bool native=Target.NativeVideo;
                     capture?.Dispose();
-                    capture=new PlayerCapture(Target,buffer!.Buffer,()=>owner.Settings.Upscale && !native,(ts,half,factor)=>Now(()=>Present(ts,half,factor)),reason=>Now(()=>Failure=reason));
+                    capture=new PlayerCapture(Target,buffer!.Buffer,()=>owner.Settings.Upscale && !native,shot=>Now(()=>Present(shot)),reason=>Now(()=>Failure=reason));
                     break;
                 case "consumed":
-                    capture?.Consumed();
+                    capture?.Consumed(message.TryGetProperty("slot",out var used)?used.GetInt32():0);
                     break;
                 case "shown":
                     lastFrame=Environment.TickCount64;
@@ -448,6 +448,7 @@ sealed class PlayerOverlay:Form
                 case "stats":
                     var stats=message.GetProperty("metrics").Deserialize<Metrics>(Bridge.Json);
                     Players.Trace(message.GetRawText());
+                    if(stats!=null)owner.Pipeline=$"{(Target.NativeVideo?"native HDR":inBrowser?"browser window":"player window")}: {capture?.Report()} | {stats.Timing}, input {stats.Fps:0}, output {stats.Rendered:0}, display {stats.Refresh} Hz, {stats.Adapter}";
                     if(stats!=null)owner.PlayerStatus(stats with{Adapter=Target.Name+" · "+stats.Adapter,Fullscreen=Players.IsFull(Target),Path=Target.NativeVideo?"Native HDR · scRGB":inBrowser?"Screen capture":stats.Path},Target.Handle);
                     break;
                 case "error": Failure=message.GetProperty("reason").GetString();break;
@@ -479,9 +480,9 @@ sealed class PlayerOverlay:Form
     }
     // Settings keep the old position until the button is released.
     double Split=>handle?.Dragged ?? owner.SplitAt;
-    void Present(long timestamp,bool half,double factor)
+    void Present(PlayerCapture.Delivery shot)
     {
-        if(!owner.Enabled || (!owner.Settings.Players && !Target.NativeVideo) || half && !owner.Settings.Upscale){capture?.Consumed();return;}
+        if(!owner.Enabled || (!owner.Settings.Players && !Target.NativeVideo) || shot.Half && !owner.Settings.Upscale){capture?.Consumed(shot.Slot);return;}
         try {
             if(sentHash!=owner.Model?.Sha256){
                 view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {residual=owner.Model},Bridge.Json));
@@ -489,7 +490,7 @@ sealed class PlayerOverlay:Form
             }
             var settings=Target.NativeVideo || PlayerTarget.BrowserWindow(Target.Handle)
                 ? owner.Settings with {FgEngine="builtin"} : owner.Settings;
-            view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {timestamp,half,factor,settings,split=Split,lsfgActive=owner.LsfgActive},Bridge.Json));
+            view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {timestamp=shot.Time,half=shot.Half,factor=shot.Factor,slot=shot.Slot,lost=shot.Lost,packed=shot.Packed,settings,split=Split,lsfgActive=owner.LsfgActive},Bridge.Json));
         }catch(Exception ex){Failure=ex.Message;}
     }
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,uint command);
