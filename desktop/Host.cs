@@ -318,18 +318,31 @@ sealed class Coordinator
     // The last connection state, for troubleshooting. No page or video names.
     long statusAt;
     public string CaptureStatus {get;set;}="";
-    public void Status()
+    // The latest changes of the browser picture, oldest first.
+    public sealed record Step(string Time,string Picture,string Area,string Reason);
+    readonly Queue<Step> history=new();
+    Step? lastStep;
+    public bool Note(string picture,string area,string reason)
     {
-        if(Environment.TickCount64-statusAt<1000)return;
+        if(lastStep?.Picture==picture && lastStep.Area==area && lastStep.Reason==reason)return false;
+        history.Enqueue(lastStep=new(DateTime.Now.ToString("HH:mm:ss.fff"),picture,area,reason));
+        while(history.Count>40)history.Dequeue();
+        return true;
+    }
+    public bool Status()
+    {
+        if(Environment.TickCount64-statusAt<1000)return false;
         statusAt=Environment.TickCount64;
         try {
             File.WriteAllText(Path.Combine(Bridge.Folder,"browser-status.json"),JsonSerializer.Serialize(new{
                 time=DateTime.Now.ToString("HH:mm:ss"),capture=CaptureStatus,app=typeof(Coordinator).Assembly.GetName().Version?.ToString(3),
                 Enabled,Settings.Suspended,Online,browsers=clients.Values.Select(r=>new{
                     r.Browser,r.Score,r.Reported,inUse=InUse(r),r.Scaled,window=r.Window!=IntPtr.Zero,age=Environment.TickCount64-r.At,
-                    r.Stats?.State,r.Stats?.Reason,r.Stats?.Client,r.Stats?.Source,r.Stats?.Output,r.Stats?.Mode,r.Stats?.Path,r.Stats?.Fps,r.Stats?.Rendered})
+                    r.Stats?.State,r.Stats?.Reason,r.Stats?.Client,r.Stats?.Source,r.Stats?.Output,r.Stats?.Mode,r.Stats?.Path,r.Stats?.Fps,r.Stats?.Rendered}),
+                history
             },Bridge.Json));
-        }catch(Exception e) when(e is IOException or UnauthorizedAccessException){}
+            return true;
+        }catch(Exception e) when(e is IOException or UnauthorizedAccessException){return false;}
     }
 
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeClientProcessId(IntPtr pipe,out uint process);

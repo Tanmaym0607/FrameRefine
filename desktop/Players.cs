@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
@@ -38,6 +39,18 @@ sealed class Players : IDisposable
     PlayerOverlay? overlay;
     long retry,browserRetry;
     BrowserVideo? browser;
+    int browserFailures;
+    VideoMemory memory=new();
+    IntPtr memoryWindow;
+    PlayerTarget? lastPage;
+    long pageSince;
+    // A window that changes size can refuse a capture for a moment.
+    void BrowserFailed(string reason)
+    {
+        Trace("Browser video "+reason);
+        lastFailure=reason;
+        browserRetry=Environment.TickCount64+(++browserFailures<12?200:5000);
+    }
     // null: the browser reports no session. Muted pages often have none.
     bool? BrowserPlaying(string name)
     {
@@ -60,14 +73,22 @@ sealed class Players : IDisposable
         if(page==null || !owner.Enabled && !Holding){DropBrowser();return null;}
         owner.Status();
         if(browser!=null && !browser.Matches(page)){
-            if(browser.Failure!=null){Trace("Browser video "+browser.Failure);browserRetry=Environment.TickCount64+5000;}
+            if(browser.Failure!=null)BrowserFailed(browser.Failure);
             DropBrowser();
         }
-        if(browser==null){
-            if(Environment.TickCount64<browserRetry)return null;
-            try{browser=new BrowserVideo(page);}
-            catch(Exception e){Trace("Browser video "+e.Message);browserRetry=Environment.TickCount64+5000;lastFailure=e.Message;return null;}
+        // The remembered video belongs to one window.
+        if(memoryWindow!=page.Handle){memoryWindow=page.Handle;memory=new();lastPage=null;}
+        if(page!=lastPage){
+            if(lastPage!=null)pageSince=Environment.TickCount64;
+            lastPage=page;
         }
+        if(browser==null){
+            // Fullscreen can pass through several sizes. Wait for the last one.
+            if(Environment.TickCount64<browserRetry || Environment.TickCount64-pageSince<100)return null;
+            try{browser=new BrowserVideo(page,memory:memory);}
+            catch(Exception e){BrowserFailed(e.Message);return null;}
+        }
+        if(browser.Checks>8)browserFailures=0;
         bool? playing=BrowserPlaying(page.Name);
         // A paused video keeps its enhanced still, as with the extension.
         browser.Playing=playing!=null;
@@ -77,6 +98,47 @@ sealed class Players : IDisposable
         return browser.Current is {} video?video with{Name=PlayerTarget.BrowserTitle(video.Name)}:null;
     }
     string lastFailure="";
+    bool unsaved;
+    void Record()
+    {
+        string area=(browser?.Current??(overlay is {Parked:false} o?o.Target:null)) is {} v?$"{v.Video.X},{v.Video.Y} {v.Video.Width}x{v.Video.Height}":"none";
+        if(browser==null && overlay is not {InBrowser:true} && area=="none" && !owner.Enabled)return;
+        if(overlay is {Parked:false,Opacity:>.5})lastFailure="";
+        string page=lastPage is {} p && browser!=null?$" page {p.Video.Width}x{p.Video.Height}":"";
+        unsaved|=owner.Note(overlay?.Showing??"none",area,$"{browser?.Reason??"no browser video"}{page}{(owner.Settings.Compare?" split":"")}{(owner.Enabled?"":" off")} {lastFailure}".TrimEnd());
+        if(unsaved && owner.Status())unsaved=false;
+    }
+    // The timer below runs four times a second. A window that changes size or
+    // moves must not keep the old picture on top until then.
+    readonly DispatcherTimer watch=new(DispatcherPriority.Input){Interval=TimeSpan.FromMilliseconds(40)};
+    long quickUntil,lastQuick;
+    Rectangle watched;
+    IntPtr watchedWindow;
+    void Watch(object? sender,EventArgs e)
+    {
+        var window=overlay is {InBrowser:true} o?o.Target.Handle:browser!=null?memoryWindow:IntPtr.Zero;
+        if(window==IntPtr.Zero && Environment.TickCount64>=quickUntil)return;
+        var now=window==IntPtr.Zero?watched:BrowserVideo.Corners(window);
+        bool changed=window!=IntPtr.Zero && window==watchedWindow && now!=watched;
+        if(window!=IntPtr.Zero){watchedWindow=window;watched=now;}
+        if(changed){
+            overlay?.Conceal();
+            quickUntil=Environment.TickCount64+3000;
+        }
+        if(changed || Environment.TickCount64<quickUntil && Environment.TickCount64-lastQuick>=110 && overlay is not {Parked:false,Opacity:>.5}){
+            lastQuick=Environment.TickCount64;
+            Check(null,EventArgs.Empty);
+        }
+    }
+    Options? seenSettings;
+    // Show a changed setting, such as the split preview, at once.
+    void SettingsChanged()
+    {
+        if(ReferenceEquals(seenSettings,owner.Settings))return;
+        seenSettings=owner.Settings;
+        if(overlay is {Parked:false,Held:false} && owner.Enabled)
+            try{overlay.RefreshPlayback();}catch(Exception e){Trace(e.ToString());}
+    }
     IntPtr lastBrowser;
     long lastSeen;
     // The browser in front, or the last one while the FrameRefine window is
@@ -107,8 +169,11 @@ sealed class Players : IDisposable
         selection.PairPressed+=Pair;
         owner.SplitMoved+=split=>overlay?.MoveSplit(split);
         ConnectMedia();
+        owner.Changed+=SettingsChanged;
         timer.Tick+=Check;
         timer.Start();
+        watch.Tick+=Watch;
+        watch.Start();
     }
     // Pausing keeps a browser picture ready for two minutes, so the shortcut
     // brings it back at once.
@@ -120,7 +185,7 @@ sealed class Players : IDisposable
     {
         try {
             var page=PlayerTarget.Browser();
-            bool shown=page==null || overlay is {InBrowser:true,Held:false} || owner.Selected || owner.ExtensionPlaying(page.Name);
+            bool shown=page==null || overlay is {InBrowser:true,Held:false,Parked:false} || owner.Selected || owner.ExtensionPlaying(page.Name);
             if(owner.Enabled && shown){
                 owner.TogglePair();
                 searching=0;
@@ -142,14 +207,17 @@ sealed class Players : IDisposable
     void Answer(PlayerTarget? page)
     {
         if(searching==0)return;
-        if(page==null || overlay!=null)searching=0;
+        if(page==null || overlay is {Parked:false})searching=0;
         else if(Environment.TickCount64-searching>3500){
             searching=0;
             Toast.Say("No video found here. Play it, or press Ctrl+Alt+F9 to select it",page.Video);
         }
     }
+    bool checking;
     void Check(object? sender,EventArgs e)
     {
+        if(checking)return;
+        checking=true;
         try {
             var native=owner.NativeBrowser();
             var chosen=owner.Settings.Players?selection.Current:null;
@@ -168,7 +236,18 @@ sealed class Players : IDisposable
                 return;
             }
             if(!owner.Enabled)next=null;
-            if(overlay!=null && next!=overlay.Target)Stop();
+            // A browser video that moved or went away keeps its renderer for a
+            // while. Starting one takes longer than finding the video again.
+            if(overlay!=null && (next!=overlay.Target || overlay.Parked)){
+                if(!overlay.Movable || !owner.Enabled || chosen!=null || native!=null || !(next==null?overlay.Waiting<8000:
+                    next.Handle==overlay.Target.Handle && !next.NativeVideo))Stop();
+                else if(next==null)overlay.Park();
+                else{
+                    Trace(next.ToString());
+                    owner.PlayerStatus(new("Starting","Preparing "+next.Name+" video"));
+                    overlay.Retarget(next);
+                }
+            }
             overlay?.Hold(false);
             if(next!=null && !PlayerTarget.BrowserWindow(next.Handle) && owner.Settings is { FgEngine:"lsfg",Upscale:false }){
                 if(overlay!=null)Stop();
@@ -190,10 +269,11 @@ sealed class Players : IDisposable
                 Trace(reason);
                 Stop();
                 owner.PlayerStatus(new("Unsupported","Player enhancement unavailable"));
-                retry=Environment.TickCount64+1500;
+                retry=Environment.TickCount64+(reason.Contains("dimensions changed")?200:1500);
             }
             overlay?.RefreshPlayback();
         }catch(Exception ex){selection.UpdateFocus(null);Trace(ex.ToString());Stop();retry=Environment.TickCount64+2500;}
+        finally{checking=false;Record();}
     }
     internal static bool IsFull(PlayerTarget target){
         var screen=Screen.FromHandle(target.Handle).Bounds;
@@ -206,12 +286,12 @@ sealed class Players : IDisposable
         surface?.Dispose();
         owner.PlayerStatus(null);
     }
-    public void Dispose(){timer.Stop();selection.Dispose();DropBrowser();Stop();}
+    public void Dispose(){timer.Stop();watch.Stop();owner.Changed-=SettingsChanged;selection.Dispose();DropBrowser();Stop();}
 }
 
 sealed class PlayerOverlay:Form
 {
-    public readonly PlayerTarget Target;
+    public PlayerTarget Target {get;private set;}
     public string? Failure {get;private set;}
     readonly Coordinator owner;
     readonly WebView2 view=new(){Dock=DockStyle.Fill};
@@ -224,13 +304,61 @@ sealed class PlayerOverlay:Form
     string? coveredBy;
     SplitHandle? handle;
     // For browser-status.json.
-    public string Showing=>covered?"hidden behind "+coveredBy:Opacity>.5?below?"shown under settings":"shown":"preparing";
+    public string Showing=>Parked?"waiting":covered?"hidden behind "+coveredBy:Opacity>.5?(below?"shown under settings":"shown")+(handle!=null?" with divider":""):"preparing";
     readonly bool inBrowser;
     public bool InBrowser=>inBrowser;
     public bool Held {get;private set;}
     long heldAt;
     Options? stillSettings;
     const string Url="https://renderer.framerefine.local/player.html";
+    // Every area gets a fresh page in the same renderer. Messages from the page
+    // before it carry another address and are ignored.
+    int round;
+    string Address=>round==0?Url:Url+"?"+round;
+    long movedAt,parkedAt;
+    // The video is gone for now. Hidden, without a capture.
+    public bool Parked {get;private set;}
+    public long Waiting=>Parked?Environment.TickCount64-parkedAt:0;
+    public bool Movable=>inBrowser && !closed && Failure==null && view.CoreWebView2!=null;
+    public void Conceal()
+    {
+        Opacity=0;
+        frames=0;
+        DropHandle();
+    }
+    void DropHandle()
+    {
+        var old=handle;
+        handle=null;
+        old?.Dispose();
+    }
+    public void Park()
+    {
+        if(Parked)return;
+        Parked=true;
+        parkedAt=Environment.TickCount64;
+        round++;
+        Conceal();
+        capture?.Dispose();
+        capture=null;
+        if(owner.Local!=null)owner.PlayerStatus(null);
+    }
+    public void Retarget(PlayerTarget next)
+    {
+        Conceal();
+        capture?.Dispose();
+        capture=null;
+        Parked=Held=covered=false;
+        coveredBy=sentHash=null;
+        stillSettings=null;
+        lastFrame=0;
+        Target=next;
+        Bounds=next.Video;
+        round++;
+        // A paused video draws once. That one is enough after a moment.
+        movedAt=heldAt=Environment.TickCount64;
+        view.CoreWebView2.Navigate(Address);
+    }
 
     public PlayerOverlay(PlayerTarget target,Coordinator coordinator)
     {
@@ -276,15 +404,15 @@ sealed class PlayerOverlay:Form
             core.Settings.AreHostObjectsAllowed=false;
             core.SetVirtualHostNameToFolderMapping("renderer.framerefine.local",Path.Combine(AppContext.BaseDirectory,"extension"),
                 CoreWebView2HostResourceAccessKind.Deny);
-            core.NavigationStarting+=(_,arg)=>arg.Cancel=arg.Uri!=Url;
+            core.NavigationStarting+=(_,arg)=>arg.Cancel=arg.Uri!=Address;
             core.ProcessFailed+=(_,arg)=>Failure=arg.ProcessFailedKind.ToString();
             core.WebMessageReceived+=Message;
-            core.Navigate(Url);
+            core.Navigate(Address);
         }catch(Exception ex){if(!closed)Failure=ex.ToString();}
     }
     void Message(object? sender,CoreWebView2WebMessageReceivedEventArgs e)
     {
-        if(closed || e.Source!=Url)return;
+        if(closed || Parked || e.Source!=Address)return;
         try {
             using var json=JsonDocument.Parse(e.WebMessageAsJson);
             var message=json.RootElement;
@@ -292,20 +420,30 @@ sealed class PlayerOverlay:Form
                 case "ready":
                     var core=view.CoreWebView2;
                     int width=Target.Video.Width,height=Target.Video.Height;
+                    // The page that used the old one is gone.
+                    buffer?.Dispose();
                     buffer=core.Environment.CreateSharedBuffer(checked((ulong)width*(ulong)height*(Target.Hdr?8UL:4UL)));
                     core.PostSharedBufferToScript(buffer,CoreWebView2SharedBufferAccess.ReadOnly,
                         JsonSerializer.Serialize(new {width,height,hdr=Target.Hdr,white=Target.WhiteScale,nativeWidth=Target.InputWidth,nativeHeight=Target.InputHeight,browser=inBrowser}));
                     break;
                 case "start":
                     Players.Trace("Renderer ready");
-                    capture=new PlayerCapture(Target,buffer!.Buffer,()=>owner.Settings.Upscale && !Target.NativeVideo,(ts,half,factor)=>Post(()=>Present(ts,half,factor)),reason=>Post(()=>Failure=reason));
+                    int current=round;
+                    void Now(Action action)=>Post(()=>{if(current==round)action();});
+                    bool native=Target.NativeVideo;
+                    capture?.Dispose();
+                    capture=new PlayerCapture(Target,buffer!.Buffer,()=>owner.Settings.Upscale && !native,(ts,half,factor)=>Now(()=>Present(ts,half,factor)),reason=>Now(()=>Failure=reason));
                     break;
                 case "consumed":
                     capture?.Consumed();
                     break;
                 case "shown":
-                    if(++frames>=2 && Opacity<.5 && !covered && !Held)Opacity=.999;
                     lastFrame=Environment.TickCount64;
+                    if(++frames>=2 && Opacity<.5 && !covered && !Held){
+                        Opacity=.999;
+                        // Brings the divider with it.
+                        RefreshPlayback();
+                    }
                     break;
                 case "stats":
                     var stats=message.GetProperty("metrics").Deserialize<Metrics>(Bridge.Json);
@@ -330,7 +468,7 @@ sealed class PlayerOverlay:Form
         Held=hold;
         if(capture!=null)capture.Paused=hold;
         heldAt=Environment.TickCount64;
-        if(hold){Opacity=0;handle?.Dispose();handle=null;}
+        if(hold){Opacity=0;DropHandle();}
         else frames=Math.Min(frames,1);
     }
     public void MoveSplit(double split)
@@ -339,6 +477,8 @@ sealed class PlayerOverlay:Form
         try{view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {split},Bridge.Json));}
         catch(Exception ex){Failure=ex.Message;}
     }
+    // Settings keep the old position until the button is released.
+    double Split=>handle?.Dragged ?? owner.SplitAt;
     void Present(long timestamp,bool half,double factor)
     {
         if(!owner.Enabled || (!owner.Settings.Players && !Target.NativeVideo) || half && !owner.Settings.Upscale){capture?.Consumed();return;}
@@ -349,7 +489,7 @@ sealed class PlayerOverlay:Form
             }
             var settings=Target.NativeVideo || PlayerTarget.BrowserWindow(Target.Handle)
                 ? owner.Settings with {FgEngine="builtin"} : owner.Settings;
-            view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {timestamp,half,factor,settings,split=owner.SplitAt,lsfgActive=owner.LsfgActive},Bridge.Json));
+            view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {timestamp,half,factor,settings,split=Split,lsfgActive=owner.LsfgActive},Bridge.Json));
         }catch(Exception ex){Failure=ex.Message;}
     }
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,uint command);
@@ -362,6 +502,11 @@ sealed class PlayerOverlay:Form
     }
     public void RefreshPlayback()
     {
+        if(Parked)return;
+        if(movedAt!=0){
+            if(lastFrame!=0)movedAt=0;
+            else if(Environment.TickCount64-movedAt>8000)Failure="The renderer did not start again";
+        }
         // Step aside for menus and dialogs. The capture keeps running below.
         // With the FrameRefine window in front, sit directly above the browser.
         if(inBrowser){
@@ -385,14 +530,17 @@ sealed class PlayerOverlay:Form
         if(Opacity>.5 && !below && !Target.NativeVideo && !owner.LsfgActive && owner.Settings is {Compare:true,Upscale:true}){
             handle??=new SplitHandle(owner);
             handle.Follow(Bounds);
-        }else{handle?.Dispose();handle=null;}
+        }else DropHandle();
         if(Opacity>.5 && Target.Foreground && !owner.LsfgActive && CoveredByPlayer())
+        {
             SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x0013);
+            if(handle!=null)SetWindowPos(handle.Handle,new IntPtr(-1),0,0,0,0,0x0013);
+        }
         // A still page sends no frames. Push changed settings and keep the picture:
         // BrowserVideo removes this window when the video moves or disappears.
         if(inBrowser && lastFrame!=0 && stillSettings!=owner.Settings){
             stillSettings=owner.Settings;
-            try{view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {still=true,split=owner.SplitAt,settings=owner.Settings with{FgEngine="builtin"}},Bridge.Json));}
+            try{view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {still=true,split=Split,settings=owner.Settings with{FgEngine="builtin"}},Bridge.Json));}
             catch(Exception ex){Failure=ex.Message;}
         }
         if(!inBrowser && lastFrame!=0 && Environment.TickCount64-lastFrame>1100){
@@ -406,7 +554,7 @@ sealed class PlayerOverlay:Form
     {
         if(disposing && !closed){
             closed=true;
-            handle?.Dispose();
+            DropHandle();
             capture?.Dispose();
             buffer?.Dispose();
         }
