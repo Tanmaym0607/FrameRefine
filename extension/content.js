@@ -613,16 +613,22 @@
           // into the much costlier double evaluation path mid-transition.
           if(delta>=4 && delta<22)s.fastUntil=now+3000;
           if(delta>=4 && delta<=160)s.interval=s.mediaTime===undefined?s.interval:s.interval*.8+delta*.2;
-          if(distance!==1 || elapsed>2*s.interval || elapsed<0)engine.resetHistory();
+          // A busy page gets its callback late and misses a picture. The history
+          // bridges that. Starting over each time would stop frame generation,
+          // and a 60 FPS video would play at the 30 that the page still sees.
+          if(!(distance>=1 && distance<=3) || elapsed>(distance+1)*s.interval || elapsed<0)engine.resetHistory();
+          else s.steps=.9*(s.steps||1)+.1*distance;
+          // The usual time between two pictures that reach the renderer.
+          const pace=s.interval*Math.max(1,Math.round(s.steps||1));
           s.lastNumber=m.presentedFrames;
           s.mediaTime=m.mediaTime;
           const level=FrameRefineEngine.levelFor(settings.mode,s.limit);
-          const rate=FrameRefineEngine.rateFor(settings,s.renderHz,s.interval);
+          const rate=FrameRefineEngine.rateFor(settings,s.renderHz,pace);
           if(engine.pending>=2) {
-            s.miss++;engine.pressure?.(2);
+            s.miss++;s.skipped=(s.skipped||0)+1;engine.pressure?.(2);
           } else {
             const start=performance.now(),generation=s.generation;
-            engine.process(v,{upscale:settings.upscale,ow:s.ow,oh:s.oh,plane:s.plane,level,effort:s.effort,interval:s.interval,fastSource:now<s.fastUntil,rate,dynamic:settings.frames===0,
+            engine.process(v,{upscale:settings.upscale,ow:s.ow,oh:s.oh,plane:s.plane,level,effort:s.effort,interval:pace,fastSource:now<s.fastUntil,rate,dynamic:settings.frames===0,
               compare:settings.compare,split:s.indicator?.next??settings.split,stable:settings.mode==='max' && settings.preset==='stability'});
             if(s.layout!==engine.allocation){
               s.layout=engine.allocation;s.warm=true;s.ms=0;s.overloaded=s.badDecode=0;
@@ -636,7 +642,7 @@
               s.ms=s.ms?s.ms*.85+cost*.15:cost;
             });
           }
-          if(distance>1)s.miss+=distance-1;
+          if(distance>1){s.miss+=distance-1;s.unseen=(s.unseen||0)+distance-1;}
           s.count++;
           const duration=now-s.lastStats;
           if(s.output && now-(s.lastPresentation||s.outputStarted)>900 && s.count>=4){
@@ -662,7 +668,10 @@
           stats={...presentation(s),state:'Active',source:v.videoWidth+' × '+v.videoHeight,output:s.ow+' × '+s.oh,
             fps:inputFps,rendered:actual,generated:s.confirmed?added:0,ms:Math.round((s.ms||0)*10)/10,
             mode:settings.upscale===false?'FG':levels[level],model:engine.modelName+(s.output?' · Video output':''),
-            hdr:false,refresh:s.renderHz,adapter:engine.adapter,interpolating:s.confirmed};
+            hdr:false,refresh:s.renderHz,adapter:engine.adapter,interpolating:s.confirmed,
+            timing:'real '+((s.count-(s.skipped||0))*1000/duration).toFixed(1)+'/s, not seen by the page '+(s.unseen||0)+', skipped '+(s.skipped||0)+
+              ', render '+(s.ms||0).toFixed(1)+' ms, views '+engine.views+', saving '+(engine.relief||0)};
+          s.unseen=s.skipped=0;
           report();
           // Only explicit Adaptive mode is allowed to switch reconstruction
           // presets. FG independently skips expired presentation slots.

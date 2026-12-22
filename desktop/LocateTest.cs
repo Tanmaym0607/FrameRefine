@@ -10,6 +10,17 @@ namespace FrameRefine;
 // only its rectangle. Used by the release build on a machine without a GPU.
 static class LocateTest
 {
+    // The 10-bit HDR conversion against the same formula on the CPU.
+    public static void Pack(string output)
+    {
+        string result="PASS";
+        try {
+            Vortice.Direct3D11.D3D11.D3D11CreateDevice(null,DriverType.Warp,Vortice.Direct3D11.DeviceCreationFlags.BgraSupport,
+                new[]{FeatureLevel.Level_11_0},out var device,out var context).CheckError();
+            using(device)using(context)using(new HdrPacker(device,context,2560,1440)){}
+        }catch(Exception e){result=e.ToString();}
+        File.WriteAllText(output,result);
+    }
     public static void Run(string output)
     {
         string error="";

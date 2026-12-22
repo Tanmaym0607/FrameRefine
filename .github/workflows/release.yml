@@ -51,6 +51,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference=$true
           node tests/dynamic-fps.cjs
           node tests/render-size.cjs
+          node tests/sixty-fps.cjs
           ./tools/build.ps1
           $check=Join-Path $env:RUNNER_TEMP 'installer-check'
           $process=Start-Process dist/FrameRefine-Setup.exe -ArgumentList '--extract',$check -Wait -PassThru

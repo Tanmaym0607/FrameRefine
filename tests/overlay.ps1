@@ -42,6 +42,10 @@ function Open($address){
   Start-Sleep 1
   Start-Process $chrome -ArgumentList "--user-data-dir=$profile",'--no-first-run','--no-default-browser-check','--hide-crash-restore-bubble','--window-position=0,0','--window-size=1020,720',$address
 }
+$pack=Join-Path $env:RUNNER_TEMP "pack-$Label.txt"
+Start-Process $App -ArgumentList '--pack-test',$pack -Wait
+$packed=Get-Content $pack -Raw -ErrorAction SilentlyContinue
+"HDR in 10 bits: $packed"
 Open $page
 function Front{
   for($i=0;$i -lt 40;$i++){
@@ -51,7 +55,7 @@ function Front{
   }
   throw 'The test page did not open'
 }
-$failed=0
+$failed=if($packed -match '^PASS'){0}else{1}
 function Check($name,$options,[switch]$Cover,[switch]$Settings,[int]$Shortcut,$expect){
   $data=Join-Path $env:RUNNER_TEMP "overlay-$Label-$name"
   New-Item -ItemType Directory -Force $data | Out-Null
@@ -75,10 +79,12 @@ function Check($name,$options,[switch]$Cover,[switch]$Settings,[int]$Shortcut,$e
     $stream=[IO.MemoryStream]::new();$bitmap.Save($stream,[System.Drawing.Imaging.ImageFormat]::Jpeg)
     "SHOT $Label-$name $([Convert]::ToBase64String($stream.ToArray()))"
   }
+  $json=$null
   $capture=if($status){$json=$status | ConvertFrom-Json;"suspended=$($json.suspended) $($json.capture)"}else{'no status'}
   $good=$capture -match $expect
   if(-not $good){$script:failed++}
   "$(if($good){'PASS'}else{'FAIL'}) $Label $name | $capture"
+  if($json.pipeline){"  $($json.pipeline)"}
   Stop-Process $process -Force
   Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   if($Cover){[Win]::Uncover()}
