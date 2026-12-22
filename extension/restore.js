@@ -90,7 +90,7 @@ globalThis.FrameRefineRestore=(()=>{
       // The true size leaves little more than rounding, about .2 of 255 levels.
       if(at[0]>.35/255)continue;
       const score=dip(columns,height,at,m);
-      if(score<.9 && (!found || score<found.score*.85))found={m,at,score};
+      if(score<.9 && (!found || score<found.score))found={m,at,score};
     }
     if(!found)return {none:true};
     const {m}=found,at=settle(columns,height,found.at,m),guess=m*width/(at[2]-at[1]);
