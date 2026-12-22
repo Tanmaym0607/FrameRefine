@@ -12,7 +12,6 @@ sealed class SplitHandle : Form
     readonly Coordinator owner;
     Rectangle video;
     bool dragging;
-    int sent;
     public SplitHandle(Coordinator coordinator)
     {
         owner=coordinator;
@@ -38,10 +37,10 @@ sealed class SplitHandle : Form
     public void Follow(Rectangle bounds)
     {
         video=bounds;
-        if(!dragging)Place(owner.Settings.Split);
+        if(!dragging)Place(owner.SplitAt);
         if(!Visible)Show();
     }
-    void Place(int split)
+    void Place(double split)
     {
         double scale=Math.Max(1,DeviceDpi/96.0);
         var size=new Size((int)(40*scale),(int)(32*scale));
@@ -80,18 +79,24 @@ sealed class SplitHandle : Form
     protected override void OnMouseDown(MouseEventArgs e)
     {
         if(e.Button!=MouseButtons.Left)return;
-        dragging=Capture=true;sent=0;
+        dragging=Capture=true;
     }
     protected override void OnMouseMove(MouseEventArgs e)
     {
         if(!dragging || video.Width<1)return;
-        int split=Math.Clamp((int)Math.Round(100.0*(MousePosition.X-video.Left)/video.Width),1,99);
+        // Move the line on the picture at once. Settings are saved on release.
+        double split=At();
         Place(split);
-        if(sent==split)return;
-        sent=split;
-        owner.Save(owner.Settings with{Split=split});
+        owner.DragSplit(split,false);
     }
-    protected override void OnMouseUp(MouseEventArgs e)=>dragging=Capture=false;
+    double At()=>Math.Clamp(100.0*(MousePosition.X-video.Left)/video.Width,1,99);
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if(!dragging)return;
+        dragging=Capture=false;
+        owner.DragSplit(At(),true);
+    }
+    protected override void OnMouseCaptureChanged(EventArgs e){if(!Capture)dragging=false;base.OnMouseCaptureChanged(e);}
     protected override void WndProc(ref System.Windows.Forms.Message m)
     {
         // WM_MOUSEACTIVATE: keep the video window active.

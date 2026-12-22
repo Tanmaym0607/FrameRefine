@@ -37,19 +37,26 @@ sealed class PlayerCapture : IDisposable
     readonly Box crop;
     readonly IntPtr output;
     readonly int width,height,bpp;
-    readonly Action<long,bool> notify;
+    readonly Action<long,bool,double> notify;
+    readonly bool native;
+    double factor=1,seen=-1;
     bool reduced;
     int inspected;
+    public volatile bool Paused;
     readonly Action<string> error;
     bool closed;
     int pending;
+    Texture? latest;
+    long latestTime;
+    volatile bool waiting;
     ulong signature;
     static readonly Guid ItemId=new("79C3F95B-31F7-4EC2-A464-632EF5D30760");
     static readonly Guid TextureId=new("6F15AAF2-D208-4E89-9AB4-489535D34F9C");
 
     readonly Func<bool> upscale;
-    public PlayerCapture(PlayerTarget target,IntPtr output,Func<bool> upscale,Action<long,bool> notify,Action<string> error)
+    public PlayerCapture(PlayerTarget target,IntPtr output,Func<bool> upscale,Action<long,bool,double> notify,Action<string> error)
     {
+        native=target.NativeVideo;
         this.upscale=upscale;
         this.output=output;
         this.notify=notify;
@@ -101,51 +108,97 @@ sealed class PlayerCapture : IDisposable
             session.StartCapture();
         }catch{Dispose();throw;}
     }
-    public void Consumed()=>Interlocked.Exchange(ref pending,0);
 
-    // Sample the curvature of visible edges. Only already-soft, enlarged
-    // pictures use a smaller reconstruction grid. Recheck on scene changes.
-    unsafe bool Enlarged(MappedSubresource mapped)
+    // How much smaller the working picture can be. A browser enlarges the video
+    // before it can be captured, so most of these pixels hold no detail of their
+    // own. Shrink and restore sample rows, and keep the largest factor that
+    // loses little. Returns 0 for a picture without enough edges to tell.
+    static readonly double[] Factors=[3,2.5,2,1.75,1.5,1.25];
+    unsafe double Shrinkable(MappedSubresource mapped)
     {
-        double change=0,curvature=0;
-        for(int y=7;y<height-1;y+=19){
-            byte* row=(byte*)mapped.DataPointer+y*mapped.RowPitch;
-            for(int x=4;x<width-2;x+=13){
-                byte* p=row+x*bpp;
-                float a,b,c;
-                if(bpp==8){
-                    a=(float)((Half*)p)[-3];b=(float)((Half*)p)[1];c=(float)((Half*)p)[5];
-                }else{
-                    a=p[-3]/255f;b=p[1]/255f;c=p[5]/255f;
+        int n=width-width%2;
+        var x=new float[n];var y=new float[n];
+        var lost=new double[Factors.Length];
+        double change=0;
+        int step=Math.Max(3,height/42);
+        for(int line=step/2;line<height;line+=step){
+            byte* row=(byte*)mapped.DataPointer+line*mapped.RowPitch;
+            for(int i=0;i<n;i++)x[i]=bpp==8?MathF.Sqrt(Math.Clamp((float)((Half*)(row+i*8))[1],0,16)):row[i*4+1]/255f;
+            for(int i=1;i<n;i++)change+=Math.Abs(x[i]-x[i-1]);
+            for(int k=0;k<Factors.Length;k++){
+                int m=(int)Math.Round(n/Factors[k]);
+                float s=n/(float)m;
+                for(int i=0;i<m;i++){
+                    float at=Math.Clamp((i+.5f)*s-.5f,0,n-1.001f);int j=(int)at;
+                    y[i]=x[j]+(x[j+1]-x[j])*(at-j);
                 }
-                double edge=Math.Abs(c-a);
-                if(edge<.025)continue;
-                change+=edge;
-                curvature+=Math.Abs(2*b-a-c);
+                for(int i=0;i<n;i+=2){
+                    float at=Math.Clamp((i+.5f)/s-.5f,0,m-1.001f);int j=(int)at;
+                    lost[k]+=2*Math.Abs(y[j]+(y[j+1]-y[j])*(at-j)-x[i]);
+                }
             }
         }
-        return change>3 && curvature/change<(reduced?.67:.46);
+        if(change<height/(double)step*1.5)return 0;
+        for(int k=0;k<Factors.Length;k++)if(lost[k]<change*.2)return Factors[k];
+        return 1;
     }
 
-    unsafe void Arrived(Direct3D11CaptureFramePool sender,object args)
+    void Arrived(Direct3D11CaptureFramePool sender,object args)
     {
         lock(gate){
             if(closed)return;
             try {
                 using var frame=sender.TryGetNextFrame();
-                if(frame==null || frame.ContentSize.Width<crop.Right || frame.ContentSize.Height<crop.Bottom ||
-                    Interlocked.CompareExchange(ref pending,1,0)!=0)return;
+                if(frame==null || Paused || frame.ContentSize.Width<crop.Right || frame.ContentSize.Height<crop.Bottom)return;
                 using var surface=frame.Surface;
                 var access=surface.As<Access>();
                 using var input=new Texture(access.GetInterface(TextureId));
-                bool allowReduction=upscale();
-                if(!allowReduction)reduced=false;
-                bool inspect=allowReduction && small!=null && inspected++%90==0;
+                long time=frame.SystemRelativeTime.Ticks/10;
+                if(Interlocked.CompareExchange(ref pending,1,0)!=0){
+                    // The renderer is busy. Keep the newest picture, because a
+                    // paused video sends nothing after it.
+                    latest??=device.CreateTexture2D(new Texture2DDescription {
+                        Width=(uint)width,Height=(uint)height,MipLevels=1,ArraySize=1,Format=staging.Description.Format,
+                        Usage=ResourceUsage.Default,SampleDescription=new SampleDescription(1,0)});
+                    context.CopySubresourceRegion(latest,0,0,0,0,input,0,crop);
+                    latestTime=time;waiting=true;
+                    return;
+                }
+                waiting=false;
+                Deliver(input,crop,time);
+            } catch(Exception ex){error(ex.Message);}
+        }
+    }
+    public void Consumed()
+    {
+        Interlocked.Exchange(ref pending,0);
+        if(waiting)ThreadPool.QueueUserWorkItem(_=>{
+            lock(gate){
+                if(closed || !waiting || Paused || Interlocked.CompareExchange(ref pending,1,0)!=0)return;
+                waiting=false;
+                try {Deliver(latest!,new Box(0,0,0,width,height,1),latestTime);}
+                catch(Exception ex){error(ex.Message);}
+            }
+        });
+    }
+    void Free()=>Interlocked.Exchange(ref pending,0);
+
+    unsafe void Deliver(Texture input,Box crop,long time)
+    {
+                bool allowReduction=!native && upscale();
+                if(!allowReduction){reduced=false;factor=1;inspected=0;}
+                bool inspect=allowReduction && inspected++%90==0;
                 if(inspect){
                     context.CopySubresourceRegion(staging,0,0,0,0,input,0,crop);
                     var full=context.Map(staging,0,MapMode.Read,Vortice.Direct3D11.MapFlags.None);
-                    try {reduced=Enlarged(full);}
+                    double next;
+                    try {next=Shrinkable(full);}
                     finally {context.Unmap(staging,0);}
+                    // Follow scene changes only when two checks agree.
+                    if(next==0)inspected=80;
+                    else if(seen<0 || next==seen)factor=next;
+                    if(next>0)seen=next;
+                    reduced=small!=null && factor>=2;
                 }
                 // A paused video sends one frame. Use the same frame after the check.
                 bool half=reduced;
@@ -166,15 +219,13 @@ sealed class PlayerCapture : IDisposable
                         for(int x=7;x<columns;x+=23)
                             hash=(hash^*(uint*)(src+x*bpp))*1099511628211;
                     }
-                    if(signature==hash){Consumed();return;}
+                    if(signature==hash){Free();return;}
                     signature=hash;
                     int bytes=columns*bpp;
                     for(int y=0;y<rows;y++)
                         Buffer.MemoryCopy((byte*)mapped.DataPointer+y*mapped.RowPitch,(byte*)output+y*bytes,bytes,bytes);
                 }finally{context.Unmap(readback,0);}
-                notify(frame.SystemRelativeTime.Ticks/10,half);
-            } catch(Exception ex){error(ex.Message);}
-        }
+                notify(time,half,factor);
     }
     public void Dispose()
     {
@@ -185,6 +236,7 @@ sealed class PlayerCapture : IDisposable
         mipView?.Dispose();
         mipSource?.Dispose();
         small?.Dispose();
+        latest?.Dispose();
         staging?.Dispose();
         runtimeDevice?.Dispose();
         context?.Dispose();

@@ -93,6 +93,7 @@ sealed class BrowserVideo : IDisposable
         }catch(Exception e){Players.Trace("Capture outline "+e.Message);}
     }
 
+    public void Hurry(){lock(gate)locator.Hurry();}
     public bool Matches(PlayerTarget target)=>Failure==null && target.Handle==window.Handle && target.Frame==window.Frame &&
         target.Video==window.Video && target.Hdr==window.Hdr;
 

@@ -188,9 +188,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.device.destroy();
   }
 
-  allocate(w,h,ow,oh,model,views=1,cascade=false,aggressive=false,trial=false) {
+  allocate(w,h,ow,oh,model,views=1,cascade=false,aggressive=false,trial=false,full=null) {
     this.refined=(trial || (aggressive && !!model)) && !!this.refiner;
-    const key=[w,h,ow,oh,model,views,+cascade,+this.fgOnly,+trial,this.refined?this.refiner.hash:''].join('/');
+    const key=[w,h,ow,oh,model,views,+cascade,+this.fgOnly,+trial,this.refined?this.refiner.hash:'',full].join('/');
     if (this.allocation===key) return;
     this.release();
     this.allocation=key;
@@ -198,6 +198,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       this.raw=this.texture(w,h);
       this.base=this.texture(w,h);
     }
+    this.full=full?this.texture(...full):null;
     this.fresh=this.texture(ow,oh);
     this.old=this.texture(ow,oh);
     this.older=this.texture(ow,oh);
@@ -312,9 +313,12 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     // At high input rates a second mirrored evaluation can exceed the
     // whole frame budget. Use the same path with and without interpolation.
     const fastHD=w*h>=1500000 && (interval<22 || opts.fastSource);
-    const views=aggressive && model && !fastHD?(w*h<=640*1024 && effort>0?4:2):1;
+    const views=aggressive && model && !fastHD && effort>=0?(w*h<=640*1024 && effort>0?4:2):1;
     const cascade=views>1 && scale>=2.5 && effort===2;
-    this.allocate(w,h,ow,oh,model,views,cascade,aggressive,!!opts.trial && !this.fgOnly);
+    // Screen capture can work on a smaller grid than the captured picture.
+    // Keep the captured pixels for the original side of a comparison.
+    const full=compare && !this.fgOnly && opts.captured?.[0]>w?opts.captured:null;
+    this.allocate(w,h,ow,oh,model,views,cascade,aggressive,!!opts.trial && !this.fgOnly,full);
     const [width,height]=opts.plane||[ow,oh];
     if (this.canvas.width!==width) this.canvas.width=width;
     if (this.canvas.height!==height) this.canvas.height=height;
@@ -340,6 +344,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       if(generation)this.run(enc,'motion',[this.current,this.old],this.flow);
     }else{
       this.run(enc,opts.player?'playerDecode':'decode',[external],this.raw);
+      if(this.full)this.run(enc,'playerDecode',[external],this.full);
     this.run(enc,'clean',[this.raw],this.base);
     for (const step of this.passes) this.runNetworkPass(enc,step);
     this.run(enc,'reconstruct',[this.base,this.prediction,this.highPass],this.fresh);
@@ -369,6 +374,14 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.submitted=(this.submitted||0)+1;
   }
 
+  // Move the comparison line on the picture already on the GPU.
+  setSplit(percent) {
+    if(this.closed || !this.history || !this.current || !this.values[8])return;
+    this.values[8]=percent/100;
+    this.device.queue.writeBuffer(this.uniform,0,this.values);
+    if(!this.syntheticBusy)this.draw(this.device.createCommandEncoder(),true);
+  }
+
   get generating() {return performance.now()-this.lastGenerated<450;}
   interpolate(time) {
     // Queue one interpolation behind the source in the same ordered WebGPU
@@ -394,7 +407,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       view:this.context.getCurrentTexture().createView(),loadOp:'clear',
       clearValue:[0,0,0,1],storeOp:'store'
     }]});
-    this.bind(pass,this.display,[this.current,this.old,this.flow,this.fgOnly?this.current:this.raw]);
+    this.bind(pass,this.display,[this.current,this.old,this.flow,this.fgOnly?this.current:this.full||this.raw]);
     pass.draw(3);
     pass.end();
     this.device.queue.submit([encoder.finish()]);

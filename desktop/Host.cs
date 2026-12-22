@@ -177,6 +177,16 @@ sealed class Coordinator
         else if(Settings.Suspended)Save(Settings with{Suspended=false});
         return Enabled;
     }
+    // The exact divider position while it is dragged. Settings keep whole percents.
+    double? dragged;
+    public double SplitAt => dragged is {} x && (int)Math.Round(x)==Settings.Split?x:Settings.Split;
+    public event Action<double>? SplitMoved;
+    public void DragSplit(double percent,bool done)
+    {
+        dragged=percent;
+        if(done && (int)Math.Round(percent)!=Settings.Split)Save(Settings with{Split=(int)Math.Round(percent)});
+        SplitMoved?.Invoke(percent);
+    }
     public void Suspend(){if(!Settings.Suspended)Save(Settings with{Suspended=true});}
     public bool NativeCapture {get;set;}
     public PlayerTarget? NativeBrowser(){

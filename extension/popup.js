@@ -146,7 +146,7 @@
     if(!s){$('status').textContent='Disconnected';$('info').textContent='Start the desktop app.';return;}
     const fg=s.frames!==1,external=s.fgEngine==='lsfg',on=!!s.upscale||fg;
     const fields={...s,mode:s.upscale?(s.mode==='experimental'?'aggressive':s.mode):'off',cadence:s.frames===0?'adaptive':'fixed',
-      multiplier:Math.max(2,s.frames),dynamicFps:s.dynamicFps||'',fgEngine:fg?s.fgEngine:'off',startup:data.startup,hdrPriority:data.hdrPriority};
+      multiplier:Math.max(2,s.frames),dynamicFps:s.dynamicFps||'',showFps:s.showFps??s.indicator,fgIndicator:s.fgIndicator??s.indicator,fgEngine:fg?s.fgEngine:'off',startup:data.startup,hdrPriority:data.hdrPriority};
     for(const [key,value] of Object.entries(fields)){
       const input=$(key);if(!input||dragging===key)continue;
       if(input.type==='checkbox')input.checked=!!value;

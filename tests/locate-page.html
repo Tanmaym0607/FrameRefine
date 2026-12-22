@@ -3,10 +3,12 @@
 <header>Search bar and buttons</header><video muted autoplay></video>
 <aside>Recommended list with still text that must be ignored. Recommended list with still text that must be ignored. Recommended list with still text.</aside><p>Video title and description text below the player.</p>
 <script>
-const c=document.createElement('canvas');c.width=640;c.height=360;const g=c.getContext('2d');let t=0;
+// Drawn at 320 x 180 and enlarged by the browser, like a low-resolution stream.
+const c=document.createElement('canvas');c.width=320;c.height=180;const g=c.getContext('2d');let t=0;
 const slow=location.hash==='#slow';
 if(slow)document.querySelector('video').style.cssText='width:480px;height:270px';
-setInterval(()=>{t++;for(let y=0;y<360;y+=20)for(let x=0;x<640;x+=20){g.fillStyle=`hsl(${x/2+t*4} 60% ${30+20*Math.sin((x+y+t*12)/60)}%)`;g.fillRect(x,y,20,20);}},slow?100:33);
+setInterval(()=>{t++;for(let y=0;y<180;y+=10)for(let x=0;x<320;x+=10){g.fillStyle=`hsl(${x+t*4} 60% ${30+20*Math.sin((x*2+y*2+t*12)/60)}%)`;g.fillRect(x,y,10,10);}
+for(let i=0;i<6;i++){g.fillStyle='#fff';g.font=(9+i*2)+'px sans-serif';g.fillText('Fine detail 0123456789',8+(t+i*9)%60,22+i*24);g.strokeStyle='#000';g.beginPath();g.arc(240+Math.sin(t/20)*20,30+i*24,9,0,7);g.stroke();}},slow?100:33);
 const v=document.querySelector('video');v.srcObject=c.captureStream();v.play();
 setInterval(()=>{const r=v.getBoundingClientRect(),d=devicePixelRatio,b=(outerWidth-innerWidth)/2;
 document.title=`FRTEST ${Math.round((screenX+b+r.left)*d)} ${Math.round((screenY+outerHeight-innerHeight-b+r.top)*d)} ${Math.round(r.width*d)} ${Math.round(r.height*d)} END`;},500);

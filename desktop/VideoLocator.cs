@@ -13,6 +13,14 @@ sealed unsafe class VideoLocator
 {
     const int Cell=8, Block=16, History=12;
     int width,height,cols,rows,ticks,stable,idle;
+    // Sides that end at a real step or the window. Quality 2 is a player shape
+    // with four such sides, 1 is likely, 0 is rejected.
+    int sure,quality,shownQuality;
+    long hurry;
+    Rectangle? outline;
+    int outlineTick;
+    // Shift+Alt+S: accept the first likely rectangle.
+    public void Hurry()=>hurry=Environment.TickCount64+3000;
     byte[] previous=[];
     ushort[] bits=[];
     Rectangle candidate;
@@ -32,7 +40,7 @@ sealed unsafe class VideoLocator
         if(w!=width || h!=height){
             width=w;height=h;cols=w/Cell;rows=h/Cell;ticks=stable=idle=0;
             previous=new byte[cols*rows*2];bits=new ushort[cols*rows];
-            Current=null;candidate=default;
+            Current=null;candidate=default;outline=null;outlineTick=0;
         }
         if(cols<20 || rows<12)return Current=null;
         bool inside=false;
@@ -46,17 +54,21 @@ sealed unsafe class VideoLocator
         ticks++;
         if(Current is {} shown){
             // Scrolling or a layout change moves the page around the picture.
-            if(RingChanged(shown)){Restart();return null;}
+            if(RingChanged(shown) && !InPlace(shown)){Restart();return null;}
             idle=inside?0:idle+1;
-            if(!playing && idle>20){Restart();return null;}
+            if(!playing && idle>250){Restart();return null;}
         }
-        if(ticks<6)return Current;
-        var found=Find(playing);
+        bool fast=Environment.TickCount64<hurry;
+        if(ticks<(fast?3:6))return Current;
+        quality=0;
+        var found=Find(playing || fast);
+        if(fast && !playing && found==null && Current==null)found=FindStill();
         // Slides, test patterns and talks can hold one picture for minutes. Once
         // the browser reports playback, look for the shape of a player instead.
         if(found==null && Current==null && playing && ticks>=10 && ticks%5==0)found=FindStill();
         else if(found==null && Current==null && playing && ticks>=10)return null;
         if(found is not {} next){stable=0;return Current;}
+        if(quality==0)quality=2;
         stable=Near(next,candidate,3)?stable+1:0;
         candidate=next;
         if(Current is {} old){
@@ -65,16 +77,18 @@ sealed unsafe class VideoLocator
             bool grows=next.Width>=old.Width-4 && next.Height>=old.Height-4 &&
                 (next.Width>old.Width+12 || next.Height>old.Height+12);
             bool shrinks=(long)next.Width*next.Height<.7*old.Width*old.Height;
-            if(grows && stable>=5 || shrinks && stable>=16)Publish(next);
-        }else if(stable>=(playing?2:6))Publish(next);
+            // A page that scrolled or loaded can leave a loose rectangle behind.
+            bool better=quality==2 && shownQuality<2 && !Near(next,old,6);
+            if(grows && stable>=5 && quality>=shownQuality || shrinks && stable>=(quality==2?6:16) || better && stable>=3)Publish(next);
+        }else if(stable>=(fast?1:quality<2?8:playing?2:6))Publish(next);
         return Current;
     }
     void Restart()
     {
-        Current=null;stable=0;idle=0;ticks=0;candidate=default;
+        Current=null;stable=0;idle=0;ticks=0;candidate=default;outline=null;outlineTick=0;
         Array.Clear(bits);
     }
-    void Publish(Rectangle r){Current=r;idle=0;stable=0;ring=Ring(r);}
+    void Publish(Rectangle r){Current=r;shownQuality=quality;idle=0;stable=0;ring=Ring(r);}
 
     static bool Near(Rectangle a,Rectangle b,int d)=>Math.Abs(a.Left-b.Left)<=d && Math.Abs(a.Top-b.Top)<=d &&
         Math.Abs(a.Right-b.Right)<=d && Math.Abs(a.Bottom-b.Bottom)<=d;
@@ -92,6 +106,20 @@ sealed unsafe class VideoLocator
             if(r.Right+gap<=width)list.Add((byte)Luma(r.Right+gap-1,y));
         }
         return list.ToArray();
+    }
+    // A glow around the player can jump at a scene cut. The picture has not
+    // moved while its edges still show at the same place.
+    bool InPlace(Rectangle r)
+    {
+        int held=0,open=0;
+        for(int side=0;side<4;side++){
+            int line=side switch{0=>r.Left,1=>r.Top,2=>r.Right,_=>r.Bottom};
+            int inner=side<2?line+1:line-2, outer=side<2?line-2:line+1;
+            if(outer<0 || outer>=Limit(side))continue;
+            open++;
+            if(Step(side,inner,outer,side%2==0?r.Top:r.Left,side%2==0?r.Bottom:r.Right)>=.45)held++;
+        }
+        return open>0 && held>=Math.Max(open-1,Math.Min(open,2)) && (open<4 || held>=3);
     }
     bool RingChanged(Rectangle r)
     {
@@ -145,11 +173,27 @@ sealed unsafe class VideoLocator
         if(best.IsEmpty)return null;
         var r=Snap(best);
         double aspect=(double)r.Width/r.Height;
-        return r.Width>=240 && r.Height>=136 && aspect is >.4 and <4.6?r:null;
+        bool shape=Array.Exists(Shapes,s=>Math.Abs(aspect/s-1)<.02);
+        bool full=r.Left<=2 && r.Top<=2 && r.Right>=width-2 && r.Bottom>=height-2;
+        if(full || shape && sure==4 && !Gutter(r)){quality=2;return r;}
+        // Previews, comments or scrolling can join the picture. Look for a
+        // player outline that holds most of the movement.
+        // Refresh it every few checks, and never while the whole page moves.
+        int moving=0;
+        foreach(bool a in active)if(a)moving++;
+        if(moving>active.Length*.75)outline=null;
+        else if(ticks%4==0 || outline==null && outlineTick<ticks-3){outline=FindStill(active,bw);outlineTick=ticks;}
+        if(outline is {} found){quality=2;return found;}
+        if(r.Width<240 || r.Height<136 || aspect is not (>.4 and <4.6))return null;
+        // Movement across most of the page without edges is the page itself.
+        if(sure<3 && (long)r.Width*r.Height>.55*width*height)return null;
+        quality=1;
+        return r;
     }
 
     readonly record struct Run(int Line,int From,int To);
     static readonly double[] Shapes=[16/9.0,4/3.0,21/9.0,2.39,1.85,2.0,1.0,9/16.0];
+    static readonly double[] Common=[16/9.0,4/3.0,9/16.0];
     // Compare across two pixels. Zoomed pages blend the edge itself.
     // Long straight steps: rows when across is false, columns when true.
     List<Run> Runs(bool across)
@@ -167,15 +211,22 @@ sealed unsafe class VideoLocator
                     from=-1;
                 }
             }
-            if(runs.Count>1500)break;
+            if(runs.Count>700)break;
         }
         return runs;
     }
-    Rectangle? FindStill()
+    Rectangle? FindStill(bool[]? active=null,int across=0)
     {
         var rows=Runs(false);
+        if(rows.Count>700)return null;
+        var tops=rows;var bottoms=rows;
+        if(active!=null){
+            // The page beside a player's edge is plain. This skips lines inside the picture.
+            tops=rows.FindAll(r=>Plain(r,r.Line-3));
+            bottoms=rows.FindAll(r=>Plain(r,r.Line+3));
+        }
         Rectangle best=default;
-        foreach(var top in rows)foreach(var bottom in rows){
+        foreach(var top in tops)foreach(var bottom in bottoms){
             int h=bottom.Line-top.Line;
             if(h<170)continue;
             // One line can run on into buttons beside the player. The sides and
@@ -183,14 +234,48 @@ sealed unsafe class VideoLocator
             int left=Math.Max(top.From,bottom.From),right=Math.Min(top.To,bottom.To);
             if(right-left<300 || (long)(right-left+48)*h<=(long)best.Width*best.Height)continue;
             if((long)(right-left)*h<.12*width*height)continue;
-            int l=Side(left,top.Line,bottom.Line),r=Side(right,top.Line,bottom.Line);
-            if(l<0 || r<0 || r-l<300)continue;
+            int l=Side(left,top.Line,bottom.Line);
+            if(l<0)continue;
+            int r=Side(right,top.Line,bottom.Line);
+            // Pictures beside the player can extend both lines. Try its shape.
+            if(r<0 && active!=null)foreach(double s in Common){
+                int x=l+(int)Math.Round(h*s);
+                if(x<right && x>left+300 && (r=Side(x,top.Line,bottom.Line))>=0)break;
+            }
+            if(r<0 || r-l<300)continue;
+            // Page background inside the top edge: the line belongs to the page.
+            if(active!=null && l>=4 && Blank(1,top.Line+5,l+8,r-8) && Math.Abs(Luma(l-4,top.Line+5)-Luma(l+12,top.Line+5))<=2)continue;
+            if(active!=null && !Holds(active,across,Rectangle.FromLTRB(l,top.Line,r,bottom.Line)))continue;
             double shape=(r-l)/(double)h;
-            if(!Array.Exists(Shapes,s=>Math.Abs(shape/s-1)<.012))continue;
+            // With movement to go by, only the common shapes. Lines inside a
+            // picture could match the rare ones.
+            if(!Array.Exists(active!=null?Common:Shapes,s=>Math.Abs(shape/s-1)<.012))continue;
             if((long)(r-l)*h>(long)best.Width*best.Height)best=Rectangle.FromLTRB(l,top.Line,r,bottom.Line);
         }
         if(best.IsEmpty)return null;
         return Rectangle.FromLTRB(best.Left+(best.Left&1),best.Top+(best.Top&1),best.Right&~1,best.Bottom&~1);
+    }
+    // An empty column through the middle separates two pictures.
+    bool Gutter(Rectangle r)
+    {
+        bool before=false;int run=0;
+        for(int x=r.Left+8;x<r.Right-8;x+=3){
+            int low=255,high=0;
+            for(int y=r.Top+6;y<r.Bottom-6 && high-low<=2;y+=7){int v=Luma(x,y);low=Math.Min(low,v);high=Math.Max(high,v);}
+            if(high-low<=2)run+=3;
+            else{if(before && run>=9)return true;run=0;before=true;}
+        }
+        return false;
+    }
+    bool Plain(Run r,int line)=>Flat(1,line,r.From+8,r.From+(int)((r.To-r.From)*.7));
+    static bool Holds(bool[] active,int across,Rectangle r)
+    {
+        int inside=0,total=0;
+        for(int i=0;i<active.Length;i++)if(active[i]){
+            total++;
+            if(r.Contains(i%across*Block+Block/2,i/across*Block+Block/2))inside++;
+        }
+        return inside>=total*.5 && inside*Block*Block>=.15*r.Width*r.Height;
     }
     // The vertical step near x that follows most of the height.
     int Side(int near,int top,int bottom)
@@ -230,25 +315,27 @@ sealed unsafe class VideoLocator
     Rectangle Snap(Rectangle box)
     {
         int[] edge=[box.Left,box.Top,box.Right,box.Bottom];
+        sure=0;
         for(int pass=0;pass<2;pass++)for(int side=0;side<4;side++){
             int from=side%2==0?edge[1]:edge[0], to=side%2==0?edge[3]:edge[2];
             int dir=side<2?-1:1, limit=Limit(side);
             int size=side%2==0?box.Width:box.Height;
             int origin=side<2?(side==0?box.Left:box.Top):(side==2?box.Right:box.Bottom);
-            int reach=Math.Max(48,size/2),result=-1,gap=0;
+            int reach=Math.Max(48,size/2),result=-1,gap=0;bool firm=false;
             // Walk outwards from just inside the moving area to the page.
             for(int d=-40;d<=reach;d++){
                 int line=origin+dir*d;
                 int inner=side<2?line:line-1, outer=inner+dir;
-                if(outer<0 || outer>=limit){if(d<=48)result=side<2?0:limit;break;}
+                if(outer<0 || outer>=limit){if(d<=48){result=side<2?0:limit;firm=true;}break;}
                 if(inner<0 || inner>=limit)continue;
                 if(Step(side,inner,outer,from,to)>=.55 && Flat(side,outer,from,to) && Flat(side,outer+dir,from,to) &&
-                   Flat(side,outer+2*dir,from,to)){result=line;break;}
+                   Flat(side,outer+2*dir,from,to)){result=line;firm=true;break;}
                 // A dark picture on a dark page has no step. Stop at a blank gap.
                 gap=d>0 && Blank(side,outer,from,to)?gap+1:0;
                 if(gap>=6){result=line-dir*5;break;}
             }
             edge[side]=result<0?origin:result;
+            if(pass==1 && firm)sure++;
         }
         int l=edge[0]+(edge[0]&1),t=edge[1]+(edge[1]&1),r=edge[2]&~1,b=edge[3]&~1;
         return Rectangle.FromLTRB(l,t,Math.Max(l,r),Math.Max(t,b));

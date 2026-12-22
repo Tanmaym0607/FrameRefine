@@ -18,6 +18,9 @@ public static class Win{
  // A see-through window over the whole screen, like a graphics driver overlay.
  public static void Cover(){var t=new Thread(()=>{form=new Clear();Application.Run(form);});t.SetApartmentState(ApartmentState.STA);t.IsBackground=true;t.Start();Thread.Sleep(1500);}
  public static string State(){return form==null?"missing":form.IsHandleCreated&&form.Visible?"visible "+GetWindowLong(form.Handle,-20).ToString("x"):"hidden";}
+ [DllImport("user32.dll")]static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
+ // Shift + Alt + S
+ public static void Shortcut(){foreach(byte k in new byte[]{0x10,0x12,0x53})keybd_event(k,0,0,UIntPtr.Zero);Thread.Sleep(60);foreach(byte k in new byte[]{0x53,0x12,0x10})keybd_event(k,0,2,UIntPtr.Zero);}
  [DllImport("user32.dll")]static extern int GetWindowLong(IntPtr h,int i);
  public static void Uncover(){if(form!=null)form.Invoke(new Action(()=>form.Close()));form=null;}
 }
@@ -49,7 +52,7 @@ function Front{
   throw 'The test page did not open'
 }
 $failed=0
-function Check($name,$options,[switch]$Cover,[switch]$Settings,$expect){
+function Check($name,$options,[switch]$Cover,[switch]$Settings,[int]$Shortcut,$expect){
   $data=Join-Path $env:RUNNER_TEMP "overlay-$Label-$name"
   New-Item -ItemType Directory -Force $data | Out-Null
   $all=@{mode='efficient';power='always';compare=$true;split=50;indicator=$true;players=$true;upscale=$true;frames=1;fgEngine='lsfg'}
@@ -60,6 +63,7 @@ function Check($name,$options,[switch]$Cover,[switch]$Settings,$expect){
   $process=Start-Process $App -ArgumentList '--tray' -PassThru
   Front
   Start-Sleep 25
+  for($i=0;$i -lt $Shortcut;$i++){[Win]::Shortcut();Start-Sleep $(if($Shortcut -eq 1){20}else{4})}
   if($Settings){Start-Process $App;Start-Sleep 10}
   $status=Get-Content "$data/browser-status.json" -Raw -ErrorAction SilentlyContinue
   $area=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -71,7 +75,7 @@ function Check($name,$options,[switch]$Cover,[switch]$Settings,$expect){
     $stream=[IO.MemoryStream]::new();$bitmap.Save($stream,[System.Drawing.Imaging.ImageFormat]::Jpeg)
     "SHOT $Label-$name $([Convert]::ToBase64String($stream.ToArray()))"
   }
-  $capture=if($status){($status | ConvertFrom-Json).capture}else{'no status'}
+  $capture=if($status){$json=$status | ConvertFrom-Json;"suspended=$($json.suspended) $($json.capture)"}else{'no status'}
   $good=$capture -match $expect
   if(-not $good){$script:failed++}
   "$(if($good){'PASS'}else{'FAIL'}) $Label $name | $capture"
@@ -83,6 +87,10 @@ function Check($name,$options,[switch]$Cover,[switch]$Settings,$expect){
 Check plain @{} -expect 'picture=shown '
 Check covered @{} -Cover -expect 'picture=shown '
 Check settings @{} -Settings -expect 'picture=shown under settings'
+Check shortcut-on @{suspended=$true;frames=1} -Shortcut 1 -expect 'suspended=False .*picture=shown '
+Check shortcut-off-on @{} -Shortcut 2 -expect 'suspended=False .*picture=shown '
+Check shortcut-off @{} -Shortcut 3 -expect 'suspended=True '
+Check aggressive @{mode='aggressive'} -expect 'picture=shown '
 # A small, slow video leaves time to generate frames in software.
 Open "$page#slow"
 Check generation @{frames=3;upscale=$false} -expect 'picture=shown .* \d+ / (1[2-9]|2\d|3\d) fps'

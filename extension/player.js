@@ -11,14 +11,29 @@
   const indicator=new FrameRefineIndicator(canvas);
   bridge.addEventListener('sharedbufferreceived',async e=>{
     const memory=e.getBuffer();
-    const {width,height,hdr,white,nativeWidth,nativeHeight}=e.additionalData;
+    const {width,height,hdr,white,nativeWidth,nativeHeight,browser}=e.additionalData;
     const engine=await FrameRefineEngine.create(canvas,hdr,fault);
     const source={videoWidth:width,videoHeight:height};
     let texture,player,grid,warmup,uploadW,uploadH;
     let last,interval=1000/30,tick=0,hz=60,measured=0,skips=0,received=0;
     let rates,prevExtra=0;
     let levelCap=3,effort=2,lastReport=0,prevCount=0,good=0,selected;
-    let current,arrived=0,drawn='';
+    let waiting,current,arrived=0,drawn='',shape,split;
+    // Browser capture shares the GPU with the page. When a preset cannot keep
+    // up, give up work in this order instead of dropping frames.
+    const steps=[[2,1],[0,1],[-1,1],[-1,1.25],[-1,1.5],[-1,2],[-1,2.5]];
+    let load=0,easy=0,floor=0,loadKey='';
+    function remember(level){
+      const key='load/'+level+'/'+Math.round(width*height/4e5);
+      if(key===loadKey)return;
+      loadKey=key;easy=floor=0;
+      try{load=Math.min(steps.length-1,Math.max(0,+localStorage.getItem(key)||0));}catch{load=0;}
+    }
+    function setLoad(next){
+      load=Math.max(0,Math.min(steps.length-1,next));easy=0;measured=0;warmup=true;
+      try{localStorage.setItem(loadKey,load);}catch{}
+    }
+    const captured=()=>[uploadW,uploadH];
     const times=[];
     function refresh(now){
       const elapsed=now-tick;
@@ -31,6 +46,7 @@
       }
       tick=now;
       if(rates && now-lastReport>1500){rates=null;indicator.counter.remove();}
+      if(waiting && !engine.busy)render(waiting);
       engine.interpolate(performance.now());
       requestAnimationFrame(refresh);
     }
@@ -40,11 +56,11 @@
     setInterval(()=>{
       if(!player || !current || engine.busy || performance.now()-arrived<350)return;
       const level=FrameRefineEngine.levelFor(current.mode,levelCap);
-      const key=[engine.networks[level===1?8:16]?.status,engine.refiner?.hash,current.mode,current.preset,current.upscale,current.compare,current.split,current.indicator,current.fgIndicator,current.frames,grid].join('/');
+      const key=[engine.networks[level===1?8:16]?.status,engine.refiner?.hash,current.mode,current.preset,current.upscale,current.compare,current.indicator,current.fgIndicator,current.frames,grid].join('/');
       if(drawn===key)return;
       drawn=key;
       engine.resetHistory();
-      engine.process(source,{upscale:current.upscale,ow:width,oh:height,level,effort,rate:1,interval,compare:current.compare,split:current.split,
+      engine.process(source,{upscale:current.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,rate:1,captured:captured(),interval,compare:current.compare,split:current.split,
         stable:current.mode==='max' && current.preset==='stability',player,white,nativeFit:!!nativeWidth});
       engine.device.queue.onSubmittedWorkDone().then(()=>{
         indicator.update(current,level,null);
@@ -55,17 +71,32 @@
     },150);
     bridge.addEventListener('message',event=>{
       if('residual' in event.data){engine.setResidual(event.data.residual);return;}
-      if(event.data.still){current=event.data.settings;return;}
-      const {timestamp,settings,half}=event.data;
+      if(event.data.split!==undefined && event.data.split!==split){
+        split=event.data.split;
+        // Paused video has no next frame to pick this up.
+        if(!event.data.timestamp)engine.setSplit(split);
+      }
+      if(event.data.still){current={...event.data.settings,split};return;}
+      if(!event.data.timestamp)return;
+      const {timestamp,settings,half,factor=1}=event.data;
+      if(split!==undefined)settings.split=split;
+      const wanted=FrameRefineEngine.levelFor(settings.mode,levelCap);
+      if(browser)remember(settings.upscale===false?'fg':wanted);
       settings.lsfgActive=event.data.lsfgActive;
       current=settings;arrived=performance.now();drawn='';
-      if(grid!==half){
+      const shrink=settings.upscale===false?1:factor*(browser?steps[load][1]:1);
+      const nextGrid=[half,shrink].join('/');
+      if(grid!==nextGrid){
+        grid=nextGrid;
+        const inputW=half?width/2:width,inputH=half?height/2:height;
+        source.videoWidth=nativeWidth||Math.min(inputW,Math.max(160,2*Math.round(width/shrink/2)));
+        source.videoHeight=nativeHeight||Math.min(inputH,Math.max(90,2*Math.round(height/shrink/2)));
+      }
+      if(shape!==half){
         texture?.destroy();
-        grid=half;
+        shape=half;
         uploadW=half?width/2:width;
         uploadH=half?height/2:height;
-        source.videoWidth=nativeWidth||uploadW;
-        source.videoHeight=nativeHeight||uploadH;
         texture=engine.device.createTexture({size:[uploadW,uploadH],
           format:hdr?'rgba16float':'bgra8unorm',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING});
         player={view:texture.createView()};
@@ -77,14 +108,15 @@
       }
       const delta=(timestamp-last)/1000;
       if(delta>3 && delta<145)interval=.85*interval+.15*delta;
-      else {engine.resetHistory();rates=null;lastReport=0;prevCount=engine.submitted||0;prevExtra=engine.extra||0;}
+      else engine.resetHistory();
       last=timestamp;
       received++;
-      if(engine.busy){
-        skips++;
-        send('consumed');
-        return;
-      }
+      // Keep a frame that arrives early. A paused video sends no other one.
+      if(engine.busy){skips++;waiting=event.data;return;}
+      render(event.data);
+    });
+    function render({settings}){
+      waiting=null;
       const start=performance.now();
       if(!lastReport)lastReport=start;
       const level=FrameRefineEngine.levelFor(settings.mode,levelCap);
@@ -93,13 +125,14 @@
         engine.device.queue.writeTexture({texture},memory,{bytesPerRow:uploadW*(hdr?8:4)},
           [uploadW,uploadH]);
       }finally{send('consumed');}
-      engine.process(source,{upscale:settings.upscale,ow:width,oh:height,level,effort,rate,interval,dynamic:settings.frames===0,compare:settings.compare,split:settings.split,
+      engine.process(source,{upscale:settings.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,captured:captured(),rate,interval,dynamic:settings.frames===0,compare:settings.compare,split:settings.split,
         stable:settings.mode==='max' && settings.preset==='stability',player,white,nativeFit:!!nativeWidth});
       engine.device.queue.onSubmittedWorkDone().then(()=>{
         const now=performance.now();
         measured=measured?.82*measured+.18*(now-start):now-start;
         indicator.update(settings,level,rates);
         send('shown');
+        if(waiting && !engine.busy)render(waiting);
         // A gap in playback clears the interval while this frame is in flight.
         if(!lastReport || now-lastReport<1000)return;
         const rendered=Math.round((engine.submitted-prevCount)*1000/(now-lastReport));
@@ -111,6 +144,17 @@
           fps,rendered,ms:Math.round(measured*10)/10,
           hdr,interpolating:rates.generating,
           model:engine.modelName}});
+        if(browser && !warmup && settings.upscale!==false){
+          // Frames wait behind the page's own work, so watch skips as well.
+          if(measured>interval*.8 || skips>received*.15){
+            if(load>=floor && easy<0)floor=load+1;
+            setLoad(load+(measured>interval*2?2:1));
+            skips=received=0;prevCount=engine.submitted;lastReport=now;
+            return;
+          }
+          easy=measured<interval*.3 && !skips?Math.max(0,easy)+1:0;
+          if(easy>=12 && load>floor){setLoad(load-1);easy=-1;}
+        }
         if(warmup || settings.upscale===false || settings.mode!=='adaptive'){
           warmup=false;
         }else if(skips>received*.08 || measured>interval*.83){
@@ -126,7 +170,7 @@
         prevCount=engine.submitted;
         lastReport=now;
       });
-    });
+    }
     send('start');
   });
   send('ready');

@@ -110,6 +110,11 @@ record PlayerTarget(IntPtr Handle,string Name,Rectangle Video,Rectangle Frame,bo
         GetWindowThreadProcessId(GetForegroundWindow(),out int pid);
         return pid==Environment.ProcessId;
     }
+    public static bool ShellInFront()
+    {
+        var h=GetForegroundWindow();
+        return h==IntPtr.Zero || ClassName(h) is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "XamlExplorerHostIslandWindow" or "TaskListThumbnailWnd" or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland";
+    }
     public static PlayerTarget? WindowTarget(IntPtr window=default)
     {
         var h=window!=IntPtr.Zero?window:GetForegroundWindow();
