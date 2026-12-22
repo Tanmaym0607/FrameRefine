@@ -16,7 +16,7 @@ The browser has already enlarged the video when FrameRefine captures it. FrameRe
 
 ## Settings and updates
 
-The **Settings** tab holds power, FPS display, startup, video sources, LSFG capture and updates.
+The **Settings** tab holds power, FPS display, startup, video sources and updates.
 
 With **Update automatically** on, FrameRefine asks GitHub every 30 minutes whether a newer release exists, downloads the installer in the background and checks it against the SHA-256 digest that GitHub lists. It installs after a minute without a playing video, a fullscreen app or an open FrameRefine window, then starts again in the tray. Browsers load the new extension files on their own. Previews count as releases. **Check now** works with automatic updates off as well. FrameRefine contacts only GitHub, and only for this.
 
@@ -28,9 +28,9 @@ Press **Scale** in the desktop window or the extension popup, then switch to you
 
 Press **Shift+Alt+S** to suspend or restore the selected pair of effects. Use **Ctrl+Shift+X** for upscaling and **Ctrl+Shift+F** for frame generation while the player is focused. Click the video first on pages with multiple controls. Both the popup and the dashboard also offer independent switches. Adaptive frame generation retains its FPS cap. Switching both effects off releases rendering resources. Existing AC and power restrictions still apply.
 
-**LSFG 4.0** uses the local Lossless Scaling 3.3.0 installation in the default Steam library. Exit its tray app before using this mode. Select LSFG 4.0 in Frame Generation and enable generation. Only focused fullscreen local players start the native worker. Browsers use FrameRefine interpolation directly with the same multiplier or adaptive FPS target. Switching away or quitting ends its session. Choose DXGI to capture the display (including visible overlays) or WGC for the window. The engine runs with its own scaling disabled. Show FPS enables the native LSFG counter. Otherwise FrameRefine shows input / output FPS at the upper left once measured, with or without frame generation. Scaling and Frame generation each have their own Show indicator switch for the badge at the upper right. If the engine refuses to start, select FrameRefine. No Lossless Scaling binaries ship in the installer.
+Frame generation has two types. **Adaptive frame gen** adds as many frames as it takes to reach a target FPS, or the display refresh rate with Auto. **Fixed** multiplies the frame rate of the video by 2× to 6×. Show FPS puts input / output FPS at the upper left. Scaling and Frame generation each have their own Show indicator switch for the badge at the upper right.
 
-The adapter is pinned to the tested DLL digest. See [the local interface notes](desktop/LSFG.md) for the tested settings and limitations. Aggressive now includes the former Experimental texture synthesis with reduced strength. It can invent fine patterns. Use Max Quality for more conservative processing.
+Aggressive now includes the former Experimental texture synthesis with reduced strength. It can invent fine patterns. Use Max Quality for more conservative processing.
 
 Turn on Split preview and drag the divider on browser video, with or without the extension, or use the Original side slider. The desktop Image processing tab runs tiled 2×–4× processing, loads trial model files independently of playback and saves PNGs.
 

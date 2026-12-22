@@ -67,7 +67,8 @@ static class Bridge
             // One switch used to control the preset and the frame rate together.
             if(value!=null && !text.Contains("\"showFps\"",StringComparison.Ordinal))
                 value=value with{ShowFps=value.Indicator,FgIndicator=value.Indicator};
-            if(value?.Valid==true) return value.Mode=="experimental"?value with{Mode="aggressive"}:value;
+            // The external engine and the experimental preset are no longer offered.
+            if(value?.Valid==true) return value with{FgEngine="builtin",Mode=value.Mode=="experimental"?"aggressive":value.Mode};
         } catch(Exception e) when(e is IOException or JsonException or UnauthorizedAccessException) {}
         return new();
     }
