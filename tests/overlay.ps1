@@ -12,7 +12,7 @@ public static class Win{
   public Clear(){FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
    Bounds=Screen.PrimaryScreen.Bounds;BackColor=Color.Magenta;TransparencyKey=Color.Magenta;}
   protected override bool ShowWithoutActivation{get{return true;}}
-  protected override CreateParams CreateParams{get{var c=base.CreateParams;c.ExStyle|=0x08000080;return c;}}
+  protected override CreateParams CreateParams{get{var c=base.CreateParams;c.ExStyle|=0x08000088;return c;}}
  }
  static Clear form;
  // A see-through window over the whole screen, like a graphics driver overlay.

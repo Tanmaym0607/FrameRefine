@@ -33,7 +33,7 @@ globalThis.FrameRefineIndicator = class {
       parts.push((settings.mode==='adaptive'?'Auto · ':'')+['Eco','Balanced','Quality','Aggressive','Experimental'][level]);
     if((settings.fgIndicator??settings.indicator) && settings.frames!==1)
       parts.push(lsfg?(settings.lsfgActive?'LSFG 4.0':'LSFG waiting'):
-        rates?.generating?'FG '+Math.round(10*rates.rendered/rates.fps)/10+'×':'FG idle');
+        !rates?'FG':rates.generating?'FG '+Math.round(10*rates.rendered/rates.fps)/10+'×':'FG idle');
     const label=parts.join(' · ');
     if(this.mode.data!==label)this.mode.data=label;
     // Active LSFG draws the same pair itself, on the final output.

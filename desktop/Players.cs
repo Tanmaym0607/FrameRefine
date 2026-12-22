@@ -193,8 +193,9 @@ sealed class PlayerOverlay:Form
     protected override CreateParams CreateParams {
         get {
             var cp=base.CreateParams;
-            // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED
-            cp.ExStyle|=0x080800A0;
+            // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST
+            // Windows Forms skips TopMost for a window shown without focus.
+            cp.ExStyle|=0x080800A8;
             return cp;
         }
     }

@@ -51,7 +51,7 @@
   document.body.innerHTML=
     '<nav><button id="upscalingTab" aria-selected="true">'+(desktop?'Playback':'Upscaling')+'</button>'+
     '<button id="generationTab" aria-selected="false">'+(desktop?'Image processing':'Frame generation')+'</button>'+
-    '<span class="end"><kbd>Shift + Alt + S</kbd><button id="togglePair">Pause</button>'+(desktop?scaleButton:'')+'</span></nav>'+
+    '<span class="end"><kbd>Shift + Alt + S</kbd><button id="togglePair">Pause</button>'+(desktop?'<button id="update" hidden>Restart to update</button>'+scaleButton:'')+'</span></nav>'+
     '<main id="video" data-tab="quality"><div class="status"><b id="status">Connecting…</b><span id="info"></span><button id="resume" hidden>Start FrameRefine</button>'+(desktop?'':scaleButton)+'</div>'+
     '<section class="grid" id="settings"><div class="stack generation"><article>'+
     head('Frame generation','toggleFG','Ctrl+Shift+F')+select('fgEngine','Type')+select('cadence','Mode')+
@@ -66,7 +66,7 @@
     (desktop?check('players','Enhance players and browsers without the extension')+check('startup','Open on Windows startup'):check('hdrPriority','RTX Video HDR compatibility'))+
     check('nativeHdr','Upscale native HDR in fullscreen')+check('originalSdr','Original video on HDR displays')+
     '<p id="hdrNote" class="note"></p></article></div></section>'+
-    '<div class="links"><span id="connection"></span>'+(desktop?'<button id="update" hidden>Restart to update</button><button id="folder">Open extension folder ↗</button>':'')+'</div>'+
+    '<div class="links"><span id="connection"></span>'+(desktop?'<button id="folder">Open extension folder ↗</button>':'')+'</div>'+
     (desktop?'<details><summary>Playback details & shortcuts</summary><p class="note" id="gpu"></p><p class="note" id="shortcuts"></p></details>':'')+
     '</main><main id="studio" hidden></main>';
   const show=(id,on)=>$(id).hidden=!on;

@@ -30,8 +30,8 @@ sealed class SplitHandle : Form
     protected override CreateParams CreateParams {
         get {
             var cp=base.CreateParams;
-            // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-            cp.ExStyle|=0x08000080;
+            // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+            cp.ExStyle|=0x08000088;
             return cp;
         }
     }
