@@ -529,10 +529,11 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   }
 
   // Motion between the previous and this real frame, in both directions.
+  // Takes a command encoder or an open compute pass.
   measure(encoder,picture,width,height) {
     if(this.motion?.key!==width+'x'+height){this.releaseMotion();this.planMotion(width,height);this.primed=false;}
     const plan=this.motion,{levels}=plan;
-    const pass=encoder.beginComputePass();
+    const pass=encoder.beginComputePass?encoder.beginComputePass():encoder;
     for(const [i,level] of levels.entries()){
       [level.now,level.before]=[level.before,level.now];
       this.step(pass,i?'fgHalf':'fgSmall',[i?levels[i-1].now:picture],[level.now]);
@@ -548,34 +549,35 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       }
       const middle=levels[Math.max(finest,levels.length-3)];
       this.step(pass,'fgCut',[middle.forward,middle.now,middle.before],[plan.cut]);
-      this.step(pass,'fgTidy',[coarse.forward,coarse.back,plan.cut],[plan.flow,plan.inverse]);
+      this.step(pass,'fgTidy',[coarse.forward,coarse.back,levels[0].now,levels[0].before,plan.cut],[plan.flow,plan.inverse]);
     }
-    pass.end();
+    if(pass!==encoder)pass.end();
   }
   finish(encoder) {
     if(this.fgOnly)return;
     const plan=this.motion;
     [plan.ready,plan.readyOld]=[plan.readyOld,plan.ready];
-    const pass=encoder.beginComputePass();
+    const pass=encoder.beginComputePass?encoder.beginComputePass():encoder;
     this.step(pass,'fgFinish',[this.current],[plan.ready]);
-    pass.end();
+    if(pass!==encoder)pass.end();
   }
 
   // Returns whether interpolate() will show this frame. The clock follows the
   // average arrival, so that a late frame does not make the motion uneven.
   schedule(rate,interval) {
     const now=performance.now();
-    const missed=this.due;
+    // The display had no room for the last pair. Show this one right away.
+    const missed=this.due && now-(this.lastShow||0)>2.2*interval;
     if(rate<=1.05){
       this.start=0;this.interval=interval;
       return false;
     }
     const expected=this.start+(this.interval||interval);
     const off=now-expected;
-    this.start=this.start && Math.abs(off)<.6*interval?expected+.12*off:now;
+    this.start=this.start && Math.abs(off)<.6*interval?expected+.08*off:now;
     this.interval=interval;
-    this.rate=rate;
     this.whole=Math.abs(rate-Math.round(rate))<.001;
+    this.rate=this.whole?Math.round(rate):rate;
     // The newest picture of the last pair opens this one.
     this.shown=this.shown===1?0:-1;
     this.due=true;
@@ -601,8 +603,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       }
       // Close to a real frame, show the real frame.
       phase=Math.min(1,Math.max(0,progress));
-      if(phase<.25/this.rate)phase=0;
-      else if(phase>1-.25/this.rate)phase=1;
+      if(phase<.2/this.rate)phase=0;
+      else if(phase>1-.2/this.rate)phase=1;
     }
     if(phase<=this.shown)return;
     this.show(phase);
@@ -614,6 +616,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
 
   show(phase) {
     this.shown=phase;
+    this.lastShow=performance.now();
     this.due=false;
     this.values[7]=phase;
     this.device.queue.writeBuffer(this.uniform,0,this.values);

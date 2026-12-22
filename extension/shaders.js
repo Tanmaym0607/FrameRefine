@@ -516,6 +516,15 @@ globalThis.FrameRefineShaders = (() => {
     let y=luma(rgb);
     textureStore(dest,p,vec4f(y,.4*(rgb.b-y),.4*(rgb.r-y),1.));
   `);
+  // Median of medians, close enough to a true median and much cheaper.
+  const middle=`
+    fn within(q:vec2f)->bool{return all(q>=vec2f(0.)) && all(q<=vec2f(1.));}
+    fn mid(a:vec2f,b:vec2f,c:vec2f)->vec2f{return max(min(a,b),min(max(a,b),c));}
+    fn around(t:texture_2d<f32>,p:vec2i,d:i32)->vec2f{
+      var v:array<vec2f,3>;
+      for(var y=0;y<3;y++){v[y]=mid(read(t,p+vec2i(-d,(y-1)*d)).xy,read(t,p+vec2i(0,(y-1)*d)).xy,read(t,p+vec2i(d,(y-1)*d)).xy);}
+      return mid(v[0],v[1],v[2]);
+    }`;
   const fgHalf=small(['src'],['dest'],`
     let d=1./vec2f(textureDimensions(src));
     textureStore(dest,p,.25*(sampleAt(src,uv-d)+sampleAt(src,uv+d)+
@@ -530,72 +539,109 @@ globalThis.FrameRefineShaders = (() => {
     textureStore(outB,p,estimate(before,now,${kind==='top'?'':'coarseB,'}uv,px));
   `,`
     var<private> block:array<vec3f,16>;
+    var<private> pull:f32;
+    var<private> edge:f32;
+    const DIRECTIONS=array<vec2f,8>(vec2f(1.,0.),vec2f(-1.,0.),vec2f(0.,1.),vec2f(0.,-1.),vec2f(1.,1.),vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.));
     fn tap(i:i32)->vec2f{return vec2f(vec2i(i&3,i>>2)*2-3);}
     fn cost(t:texture_2d<f32>,at:vec2f,px:vec2f)->f32{
       var sum=0.;
       for(var i=0;i<16;i++){
-        let d=abs(block[i]-sampleAt(t,at+tap(i)*px).xyz);
-        sum+=d.x+d.y+d.z;
+        let q=at+tap(i)*px;
+        let d=abs(block[i]-sampleAt(t,q).xyz);
+        // Outside the picture nothing is known. Let the neighbours decide.
+        sum+=select(d.x+d.y+d.z,edge,!within(q));
       }
       return sum/16.;
     }
+    // Neighbours move alike. Small corrections are free, a repeated texture
+    // is not a reason to jump to the next repetition.
+    fn apart(v:vec2f,guess:vec2f,px:vec2f)->f32{
+      return pull*clamp(length((v-guess)/px)-${kind==='last'?'1.':'0.'},0.,16.);
+    }
+    ${kind==='last'?`
+    var<private> slope:array<vec2f,16>;
+    // Sub-pixel motion from the brightness gradient. Two steps are enough.
+    fn settle(b:texture_2d<f32>,start:vec3f,guess:vec2f,uv:vec2f,px:vec2f)->vec3f{
+      var at=start;
+      if(at.z<.0015){return at;}
+      var h=vec3f(1e-4,0.,1e-4);
+      for(var i=0;i<16;i++){let g=slope[i];h+=vec3f(g.x*g.x,g.x*g.y,g.y*g.y);}
+      let det=h.x*h.z-h.y*h.y;
+      for(var k=0;k<2;k++){
+        var r=vec2f(0.);
+        for(var i=0;i<16;i++){r+=slope[i]*(block[i].x-sampleAt(b,uv+at.xy+tap(i)*px).x);}
+        let v=at.xy+clamp(vec2f(h.z*r.x-h.y*r.y,h.x*r.y-h.y*r.x)/det,vec2f(-1.),vec2f(1.))*px;
+        let e=cost(b,uv+v,px)+apart(v,guess,px);
+        if(e>=at.z){break;}
+        at=vec3f(v,e);
+      }
+      return at;
+    }`:''}
     fn estimate(a:texture_2d<f32>,b:texture_2d<f32>,${kind==='top'?'':'coarse:texture_2d<f32>,'}uv:vec2f,px:vec2f)->vec4f{
-      for(var i=0;i<16;i++){block[i]=sampleAt(a,uv+tap(i)*px).xyz;}
+      var mean=0.;
+      for(var i=0;i<16;i++){block[i]=sampleAt(a,uv+tap(i)*px).xyz;mean+=block[i].x/16.;}
+      // Weigh neighbours against the contrast of this cell.
+      var contrast=0.;
+      for(var i=0;i<16;i++){contrast+=abs(block[i].x-mean)/16.;}
+      pull=${kind==='top'?'.0015':'.0003'}+${kind==='last'?'.02':'.04'}*contrast;
+      edge=${kind==='top'?'9.':'.02+1.2*contrast'};
+      ${kind==='last'?`for(var i=0;i<16;i++){
+        let q=uv+tap(i)*px;
+        slope[i]=.5*vec2f(sampleAt(a,q+vec2f(px.x,0.)).x-sampleAt(a,q-vec2f(px.x,0.)).x,
+                          sampleAt(a,q+vec2f(0.,px.y)).x-sampleAt(a,q-vec2f(0.,px.y)).x);
+      }`:''}
       let still=cost(b,uv,px);
       var best=vec2f(0.);
       var error=still;
       ${kind==='top'?`
       for(var y=-4;y<=4;y++){for(var x=-4;x<=4;x++){
         let o=vec2f(f32(x),f32(y));
-        let e=cost(b,uv+o*px,px)+.0012*length(o);
+        let e=cost(b,uv+o*px,px)+pull*length(o);
         if(e<error){error=e;best=o*px;}
       }}`:`
       // The parent cell and its neighbours on the side of this cell.
       let at=uv*vec2f(textureDimensions(coarse));
       let side=select(vec2f(-1.),vec2f(1.),fract(at)>vec2f(.5));
       let parent=vec2i(at);
-      let guess=read(coarse,parent).xy;
-      error+=.0006*min(16.,length(guess/px));
+      let guess=around(coarse,parent,1);
+      error+=apart(best,guess,px);
       for(var i=0;i<${kind==='last'?4:6};i++){
         let o=array<vec2f,6>(vec2f(0.),vec2f(1.,0.),vec2f(0.,1.),vec2f(1.,1.),vec2f(-1.,0.),vec2f(0.,-1.))[i]*side;
-        let v=read(coarse,parent+vec2i(o)).xy;
+        let v=select(read(coarse,parent+vec2i(o)).xy,guess,i==0);
         if(i>0 && all(abs(v-guess)<.25*px)){continue;}
-        let e=cost(b,uv+v,px)+.0006*min(16.,length((v-guess)/px));
+        let e=cost(b,uv+v,px)+apart(v,guess,px);
         if(e<error){error=e;best=v;}
       }
-      ${kind==='mid'?'for(var r=2.;r>=1.;r-=1.){':'{let r=1.;'}
+      ${kind==='mid'?`
+      for(var r=2.;r>=1.;r-=1.){`:'{let r=1.;'}
         let origin=best;
         for(var i=0;i<${kind==='mid'?8:4};i++){
-          let o=array<vec2f,8>(vec2f(1.,0.),vec2f(-1.,0.),vec2f(0.,1.),vec2f(0.,-1.),vec2f(1.,1.),vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.))[i]*r;
-          let v=origin+o*px;
-          let e=cost(b,uv+v,px)+.0006*min(16.,length((v-guess)/px));
+          let v=origin+DIRECTIONS[i]*r*px;
+          let e=cost(b,uv+v,px)+apart(v,guess,px);
           if(e<error){error=e;best=v;}
         }
       }`}
       ${kind==='last'?`
-      if(error>.0015){
-        var g:array<vec2f,16>;
-        var h=vec3f(1e-4,0.,1e-4);
-        for(var i=0;i<16;i++){
-          let q=uv+tap(i)*px;
-          let v=.5*vec2f(sampleAt(a,q+vec2f(px.x,0.)).x-sampleAt(a,q-vec2f(px.x,0.)).x,
-                         sampleAt(a,q+vec2f(0.,px.y)).x-sampleAt(a,q-vec2f(0.,px.y)).x);
-          g[i]=v;h+=vec3f(v.x*v.x,v.x*v.y,v.y*v.y);
+      var found=settle(b,vec3f(best,error),guess,uv,px);
+      if(found.z>.004 && length(found.xy/px)>2. && within(uv+found.xy)){
+        // Not a good match. The coarse levels can mistake a repeated texture or
+        // a caption, so look again around no motion, without their advice.
+        var again=vec3f(0.,0.,still);
+        for(var r=4.;r>=1.;r*=.5){
+          let origin=again.xy;
+          for(var i=0;i<8;i++){
+            let v=origin+DIRECTIONS[i]*r*px;
+            let e=cost(b,uv+v,px)+.2*apart(v,vec2f(0.),px);
+            if(e<again.z){again=vec3f(v,e);}
+          }
         }
-        let det=h.x*h.z-h.y*h.y;
-        for(var k=0;k<2;k++){
-          var r=vec2f(0.);
-          for(var i=0;i<16;i++){r+=g[i]*(block[i].x-sampleAt(b,uv+best+tap(i)*px).x);}
-          let step=vec2f(h.z*r.x-h.y*r.y,h.x*r.y-h.y*r.x)/det;
-          let v=best+clamp(step,vec2f(-1.),vec2f(1.))*px;
-          let e=cost(b,uv+v,px)+.0006*min(16.,length((v-guess)/px));
-          if(e>=error){break;}
-          error=e;best=v;
-        }
-      }`:''}
+        again=settle(b,again,again.xy,uv,px);
+        if(again.z<.95*found.z){found=again;}
+      }
+      best=found.xy;error=found.z;`:''}
       return vec4f(best,min(error,still),still);
     }
-  `);
+  `+middle);
   // Mean matching error of the whole picture. A new scene matches nowhere.
   const fgCut=common+`
     @group(0) @binding(2) var matched: texture_2d<f32>;
@@ -620,25 +666,23 @@ globalThis.FrameRefineShaders = (() => {
     }`;
   // Remove lone wrong vectors, then compare both directions. z is how well the
   // cell matched, w whether the other direction agrees (visible in both).
-  const fgTidy=small(['rawF','rawB','cut'],['outF','outB'],`
+  const fgTidy=small(['rawF','rawB','now','before','cut'],['outF','outB'],`
     let px=.25/vec2f(dim);
     let seen=1.-read(cut,vec2i(0)).x;
-    let f=tidy(rawF,uv,px);
-    let b=tidy(rawB,uv,px);
+    let f=tidy(rawF,now,before,uv,px);
+    let b=tidy(rawB,before,now,uv,px);
     textureStore(outF,p,vec4f(f.xy,seen*(1.-smoothstep(.025,.115,f.z)),agree(rawB,uv,f.xy,px)));
     textureStore(outB,p,vec4f(b.xy,seen*(1.-smoothstep(.025,.115,b.z)),agree(rawF,uv,b.xy,px)));
   `,`
-    fn mid(a:vec2f,b:vec2f,c:vec2f)->vec2f{return max(min(a,b),min(max(a,b),c));}
     fn agree(t:texture_2d<f32>,uv:vec2f,v:vec2f,px:vec2f)->f32{
       let off=length((v+sampleAt(t,uv+v).xy)/px);
       let inside=all(uv+v>=vec2f(0.)) && all(uv+v<=vec2f(1.));
       return select(0.,1.-smoothstep(1.,3.,off-.05*length(v/px)),inside);
     }
-    fn tidy(t:texture_2d<f32>,uv:vec2f,px:vec2f)->vec3f{
+    fn tidy(t:texture_2d<f32>,a:texture_2d<f32>,b:texture_2d<f32>,uv:vec2f,px:vec2f)->vec3f{
       let at=vec2i(uv*vec2f(textureDimensions(t)));
       var v:array<vec4f,9>;
       for(var i=0;i<9;i++){v[i]=read(t,at+vec2i(i%3-1,i/3-1));}
-      // Median of medians, close enough to a true median and much cheaper.
       let m=mid(mid(v[0].xy,v[1].xy,v[2].xy),mid(v[3].xy,v[4].xy,v[5].xy),mid(v[6].xy,v[7].xy,v[8].xy));
       var sum=vec3f(0.);var total=0.;
       for(var i=0;i<9;i++){
@@ -647,9 +691,25 @@ globalThis.FrameRefineShaders = (() => {
         let w=1./((v[i].z+.004)*(1.+4.*far*far));
         sum+=w*v[i].xyz;total+=w;
       }
-      return sum/total;
+      sum/=total;
+      // A wider vote. Where the surroundings agree on another vector that fits
+      // this cell about as well, a repeated texture has misled the search.
+      let wide=around(t,at,5);
+      if(length((sum.xy-wide)/px)>1.){
+        var e=vec2f(0.);
+        for(var i=0;i<16;i++){
+          let q=uv+vec2f(vec2i(i&3,i>>2)*2-3)*px;
+          let c=sampleAt(a,q).xyz;
+          let h=abs(c-sampleAt(b,q+sum.xy).xyz);
+          // No opinion on what has left the picture.
+          let g=select(h,abs(c-sampleAt(b,q+wide).xyz),within(q+wide));
+          e+=vec2f(g.x+g.y+g.z,h.x+h.y+h.z)/16.;
+        }
+        if(e.x<1.25*e.y+.003){return vec3f(wide,e.x);}
+      }
+      return sum;
     }
-  `);
+  `+middle);
   // The motion of what is visible in each cell at the generated moment, tested
   // against both pictures. z is the share of the newer picture: 0 or 1 where
   // the content exists in one picture only. w is the confidence.
@@ -741,12 +801,15 @@ globalThis.FrameRefineShaders = (() => {
         let a=sampleAt(previous,uv-u.phase*m.xy).rgb;
         let b=sampleAt(current,uv+(1.-u.phase)*m.xy).rgb;
         // Two sharp pictures that disagree look worse mixed than either one.
-        let share=mix(m.z,step(.5,m.z),smoothstep(.08,.3,length(a-b)));
-        rgb=mix(a,b,share);
-        if(m.w<.99){
-          var near:vec3f;
-          if(u.phase<.5){near=sampleAt(previous,uv).rgb;}else{near=sampleAt(current,uv).rgb;}
-          rgb=mix(near,rgb,m.w);
+        let gap=length(a-b);
+        rgb=mix(a,b,mix(m.z,step(.5,m.z),smoothstep(.08,.3,gap)));
+        if(gap>.05 || m.w<.99){
+          // Captions and logos stay where they are while the picture moves.
+          let c=sampleAt(previous,uv).rgb;
+          let d=sampleAt(current,uv).rgb;
+          let still=1.-smoothstep(.2,.5,length(c-d)/(gap+.02));
+          rgb=mix(select(d,c,u.phase<.5),rgb,m.w);
+          rgb=mix(rgb,mix(c,d,u.phase),still);
         }
       }
       if(u.compare>0. && uv.x<u.compare){rgb=sampleAt(raw,uv).rgb;}
