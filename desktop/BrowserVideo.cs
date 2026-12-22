@@ -47,7 +47,7 @@ sealed class BrowserVideo : IDisposable
     sealed record Found(Rectangle Area);
     volatile Found? found;
     volatile bool hurry;
-    bool closed,fresh;
+    bool closed,fresh,started;
     public volatile bool Playing;
     public int Checks {get;private set;}
     public string? Failure {get;private set;}
@@ -136,7 +136,7 @@ sealed class BrowserVideo : IDisposable
                 using var input=new ID3D11Texture2D(surface.As<Access>().GetInterface(TextureId));
                 context.CopySubresourceRegion(staging,0,0,0,0,input,0,new Vortice.Mathematics.Box(origin.X,origin.Y,0,
                     origin.X+window.Video.Width,origin.Y+window.Video.Height,1));
-                fresh=true;
+                fresh=started=true;
             }catch(Exception e){Failure=e.Message;}
         }
     }
@@ -152,7 +152,7 @@ sealed class BrowserVideo : IDisposable
             if(++Checks==30)timer.Change(120,120);
             // The compositor sends nothing for a still window. The last picture
             // is still in the texture and counts as an unchanged check.
-            if(Checks==1 && !fresh)return;
+            if(!started)return;
             var mapped=context.Map(staging,0,MapMode.Read,Vortice.Direct3D11.MapFlags.None);
             try {found=locator.Update(mapped.DataPointer,(int)mapped.RowPitch,window.Video.Width,window.Video.Height,Playing,screen) is {} r?new(r):null;}
             finally {context.Unmap(staging,0);}

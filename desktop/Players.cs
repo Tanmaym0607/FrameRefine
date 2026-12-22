@@ -103,6 +103,7 @@ sealed class Players : IDisposable
     {
         string area=(browser?.Current??(overlay is {Parked:false} o?o.Target:null)) is {} v?$"{v.Video.X},{v.Video.Y} {v.Video.Width}x{v.Video.Height}":"none";
         if(browser==null && overlay is not {InBrowser:true} && area=="none" && !owner.Enabled)return;
+        if(overlay is {Parked:false,Opacity:>.5})lastFailure="";
         string page=lastPage is {} p && browser!=null?$" page {p.Video.Width}x{p.Video.Height}":"";
         unsaved|=owner.Note(overlay?.Showing??"none",area,$"{browser?.Reason??"no browser video"}{page}{(owner.Settings.Compare?" split":"")}{(owner.Enabled?"":" off")} {lastFailure}".TrimEnd());
         if(unsaved && owner.Status())unsaved=false;
