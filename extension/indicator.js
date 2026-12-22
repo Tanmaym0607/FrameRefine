@@ -20,21 +20,31 @@ globalThis.FrameRefineIndicator = class {
       'z-index:2147483646;color:white;font:bold 15px/20px Consolas,monospace;white-space:pre;'+
       'text-shadow:0 1px 2px black,0 0 3px black;margin:0;padding:0;border:0;direction:ltr;';
   }
-  update(show,level,rates,cropX=0,cropY=0,settings){
-    const {badge,canvas}=this;
-    this.divider(settings,cropX,cropY);
-    if(!show || (settings?.upscale===false && settings.frames===1) || (canvas.clientWidth||canvas.width)<130 || (canvas.clientHeight||canvas.height)<72 || !canvas.isConnected){
-      badge.remove();this.counter.remove();
+  // rates: {fps, rendered, generating}, measured once a second.
+  update(settings,level,rates,cropX=0,cropY=0){
+    const {badge,canvas,counter}=this;
+    const width=(canvas.clientWidth||canvas.width)-2*cropX;
+    const small=width<130 || (canvas.clientHeight||canvas.height)<72;
+    this.divider(small?null:settings,cropX,cropY);
+    if(small || !canvas.isConnected){
+      badge.remove();counter.remove();
       return;
     }
-    const label=settings?.upscale===false?'':(settings?.mode==='adaptive'?'Auto · ':'')+['Eco','Balanced','Quality','Aggressive','Experimental'][level];
+    const parts=[],lsfg=settings.fgEngine==='lsfg';
+    if(settings.indicator && settings.upscale!==false)
+      parts.push((settings.mode==='adaptive'?'Auto · ':'')+['Eco','Balanced','Quality','Aggressive','Experimental'][level]);
+    if((settings.fgIndicator??settings.indicator) && settings.frames!==1)
+      parts.push(lsfg?(settings.lsfgActive?'LSFG 4.0':'LSFG waiting'):
+        !rates?'FG':rates.generating?'FG '+Math.round(10*rates.rendered/rates.fps)/10+'×':'FG idle');
+    const label=parts.join(' · ');
     if(this.mode.data!==label)this.mode.data=label;
-    // LSFG draws its own measured rate on the native output.
-    const pair=settings?.fgEngine!=='lsfg' && settings?.frames!==1 && rates?.fps>0 && rates.rendered>rates.fps
+    // Active LSFG draws the same pair itself, on the final output.
+    const pair=(settings.showFps??settings.indicator) && !settings.lsfgActive && rates?.fps>0 && rates.rendered>0
       ? rates.fps+' / '+rates.rendered : '';
-    if(this.counter.textContent!==pair)this.counter.textContent=pair;
-    if(label)this.place(badge,cropX,cropY,false);else badge.remove();
-    if(pair)this.place(this.counter,cropX,cropY,true);else this.counter.remove();
+    if(counter.textContent!==pair)counter.textContent=pair;
+    // Roughly 8 px a letter. Leave room for the counter.
+    if(label && 8*label.length+34+(pair?9*pair.length+12:0)<width)this.place(badge,cropX,cropY,false);else badge.remove();
+    if(pair)this.place(counter,cropX,cropY,true);else counter.remove();
   }
   place(badge,cropX,cropY,left){
     const canvas=this.canvas;
@@ -80,14 +90,15 @@ globalThis.FrameRefineIndicator = class {
       h.onpointermove=e=>{
         if(!h.hasPointerCapture(e.pointerId))return;
         const b=canvas.getBoundingClientRect();
-        const x=Math.max(1,Math.min(99,Math.round(100*(e.clientX-b.left)/b.width)));
-        if(this.next!==x){this.next=x;this.changeSplit(x);}
+        const x=Math.max(1,Math.min(99,100*(e.clientX-b.left)/b.width));
+        if(this.next!==x){this.next=x;this.changeSplit(x);this.moveHandle?.();}
         e.stopPropagation();
       };
-      h.onlostpointercapture=()=>this.next=null;
+      h.onlostpointercapture=()=>this.released=performance.now();
       h.onkeydown=e=>{
         if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){
           const v=+h.getAttribute('aria-valuenow');
+          this.next=null;
           this.changeSplit(e.key==='Home'?1:e.key==='End'?99:Math.max(1,Math.min(99,v+(e.key==='ArrowLeft'?-1:1))));
           e.preventDefault();e.stopPropagation();
         }
@@ -95,6 +106,9 @@ globalThis.FrameRefineIndicator = class {
       for(const type of ['click','dblclick','mousedown','mouseup','pointerup'])h.addEventListener(type,e=>{e.preventDefault();e.stopPropagation();});
     }
     const h=this.handle;
+    // Keep the exact position after a drag. The saved value is a whole percent.
+    if(this.next!=null && !h.matches(':active') && performance.now()-(this.released||0)>1500 && settings.split!==Math.round(this.next))this.next=null;
+    this.moveHandle=()=>this.divider(settings,cropX,cropY);
     if(!h.isConnected)canvas.after(h);
     const top=canvas.matches(':popover-open');
     if(top&&!h.matches(':popover-open')){h.popover='manual';h.showPopover();}

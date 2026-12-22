@@ -98,11 +98,13 @@ sealed class VideoSelection : NativeWindow, IDisposable
         return player?.Foreground==true && GetGUIThreadInfo(0,ref gui) && gui.caret==IntPtr.Zero && gui.menu==IntPtr.Zero;
     }
     PlayerTarget? focused;
+    // Shift+Alt+S. Players decides, because it knows what is on screen.
+    public event Action? PairPressed;
     bool xRegistered,fRegistered,pairRegistered;
-    public void UpdateFocus(PlayerTarget? player)
+    public void UpdateFocus(PlayerTarget? player,bool browser=false)
     {
         focused=player;
-        if(InPlayer(player) || owner.BrowserShortcut){
+        if(browser || InPlayer(player) || owner.BrowserShortcut){
             if(!pairRegistered)pairRegistered=RegisterHotKey(Handle,5,0x4005,(uint)Keys.S);
         }else if(pairRegistered){
             UnregisterHotKey(Handle,5);
@@ -121,7 +123,7 @@ sealed class VideoSelection : NativeWindow, IDisposable
     {
         if(m.Msg!=0x312){base.WndProc(ref m);return;}
         try{
-            if((int)m.WParam==5){if(InPlayer(focused) || owner.BrowserShortcut)owner.TogglePair();return;}
+            if((int)m.WParam==5){PairPressed?.Invoke();return;}
             if((int)m.WParam is 3 or 4){
                 if(InPlayer(focused))owner.Toggle((int)m.WParam==4);
                 return;

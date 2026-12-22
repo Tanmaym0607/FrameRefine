@@ -8,7 +8,11 @@ For unattended installation with a quiet tray launch at sign-in, run `FrameRefin
 
 FrameRefine finds playing videos in the foreground Chrome, Edge, Brave, Opera, Vivaldi or Firefox window by itself, in normal and fullscreen windows. It watches which part of the window keeps changing, snaps to the edges of the picture and draws the enhanced picture over it. Frames stay in memory. Turn off **Enhance players and browsers without the extension** to stop this.
 
-The extension still gives the best picture. It receives the original frames, while screen capture only sees the video after the browser enlarged it. When the extension reports a video, capture steps aside. Protected video appears black to screen capture and stays untouched. Detection needs movement, so a still scene can take a moment to start.
+FrameRefine keeps playback smooth on its own here. When the graphics card cannot keep up, it drops extra passes first and then uses a lighter preset. The badge shows the preset in use.
+
+Press **Shift+Alt+S** in any browser window to scale the video in it at once, and again to stop. A short message confirms it.
+
+The extension still gives the best picture. It receives the original frames, while screen capture only sees the video after the browser enlarged it. When the extension reports a video, capture steps aside. Protected video appears black to screen capture and stays untouched. Detection needs movement, so a still scene can take a moment to start. The picture stays while the FrameRefine window is open, so setting changes are visible right away. If nothing appears, `browser-status.json` in `%LOCALAPPDATA%\FrameRefine` says whether a video was found and which program covers it.
 
 ## Playback controls
 
@@ -16,11 +20,11 @@ Press **Scale** in the desktop window or the extension popup, then switch to you
 
 Press **Shift+Alt+S** to suspend or restore the selected pair of effects. Use **Ctrl+Shift+X** for upscaling and **Ctrl+Shift+F** for frame generation while the player is focused. Click the video first on pages with multiple controls. Both the popup and the dashboard also offer independent switches. Adaptive frame generation retains its FPS cap. Switching both effects off releases rendering resources. Existing AC and power restrictions still apply.
 
-**LSFG 4.0** uses the local Lossless Scaling 3.3.0 installation in the default Steam library. Exit its tray app before using this mode. Select LSFG 4.0 in Frame Generation and enable generation. Only focused fullscreen local players start the native worker. Browsers use FrameRefine interpolation directly with the same multiplier or adaptive FPS target. Switching away or quitting ends its session. Choose DXGI to capture the display (including visible overlays) or WGC for the window. The engine runs with its own scaling disabled. Show preset and FPS enables the native LSFG counter. Built-in generation displays source / output FPS at the upper left once extra frames are measured. If the engine refuses to start, select FrameRefine. No Lossless Scaling binaries ship in the installer.
+**LSFG 4.0** uses the local Lossless Scaling 3.3.0 installation in the default Steam library. Exit its tray app before using this mode. Select LSFG 4.0 in Frame Generation and enable generation. Only focused fullscreen local players start the native worker. Browsers use FrameRefine interpolation directly with the same multiplier or adaptive FPS target. Switching away or quitting ends its session. Choose DXGI to capture the display (including visible overlays) or WGC for the window. The engine runs with its own scaling disabled. Show FPS enables the native LSFG counter. Otherwise FrameRefine shows input / output FPS at the upper left once measured, with or without frame generation. Scaling and Frame generation each have their own Show indicator switch for the badge at the upper right. If the engine refuses to start, select FrameRefine. No Lossless Scaling binaries ship in the installer.
 
 The adapter is pinned to the tested DLL digest. See [the local interface notes](desktop/LSFG.md) for the tested settings and limitations. Aggressive now includes the former Experimental texture synthesis with reduced strength. It can invent fine patterns. Use Max Quality for more conservative processing.
 
-Turn on Split preview and drag the divider on browser video or use the Divider slider for captured players. The desktop Image processing tab runs tiled 2×–4× processing, loads trial model files independently of playback and saves PNGs.
+Turn on Split preview and drag the divider on browser video, with or without the extension, or use the Original side slider. The desktop Image processing tab runs tiled 2×–4× processing, loads trial model files independently of playback and saves PNGs.
 
 The browser renderer preserves the source resolution even when the player is smaller. **Source → Render** reports texture dimensions, while **Player** reports the on-screen video area. A larger render still has to fit within the player. For fast HD sources, Aggressive keeps the 16-channel network and the temporal and detail passes, and omits the mirrored second inference at frame intervals below 22 ms.
 
@@ -42,4 +46,4 @@ The desktop component detects foreground VLC and MPC-HC player windows. It uses 
 
 Run `node tests/dynamic-fps.cjs` and `node tests/render-size.cjs` from the project root to check frame pacing and render sizes.
 
-In a supported browser, focus a moving video below the display refresh rate and enable **Show preset and FPS**. Toggle frame generation with **Ctrl+Shift+F**. The upper left counter shows source / output FPS after the first measurement interval. Pause, resume and enter fullscreen. Check that the counter hides on pause and that playback resumes with a moving picture. Toggle scaling with **Ctrl+Shift+X** to check interpolation alone.
+In a supported browser, focus a moving video below the display refresh rate and enable **Show FPS**. Toggle frame generation with **Ctrl+Shift+F**. The upper left counter shows source / output FPS after the first measurement interval. Pause, resume and enter fullscreen. Check that the counter hides on pause and that playback resumes with a moving picture. Toggle scaling with **Ctrl+Shift+X** to check interpolation alone.

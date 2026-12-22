@@ -51,22 +51,22 @@
   document.body.innerHTML=
     '<nav><button id="upscalingTab" aria-selected="true">'+(desktop?'Playback':'Upscaling')+'</button>'+
     '<button id="generationTab" aria-selected="false">'+(desktop?'Image processing':'Frame generation')+'</button>'+
-    '<span class="end"><kbd>Shift + Alt + S</kbd><button id="togglePair">Pause</button>'+(desktop?scaleButton:'')+'</span></nav>'+
+    '<span class="end"><kbd>Shift + Alt + S</kbd><button id="togglePair">Pause</button>'+(desktop?'<button id="update" hidden>Restart to update</button>'+scaleButton:'')+'</span></nav>'+
     '<main id="video" data-tab="quality"><div class="status"><b id="status">Connecting…</b><span id="info"></span><button id="resume" hidden>Start FrameRefine</button>'+(desktop?'':scaleButton)+'</div>'+
     '<section class="grid" id="settings"><div class="stack generation"><article>'+
     head('Frame generation','toggleFG','Ctrl+Shift+F')+select('fgEngine','Type')+select('cadence','Mode')+
     select('multiplier','Multiplier')+row('dynamicFps','Target FPS','<input type="number" placeholder="Auto" id="dynamicFps" min="1" max="1000" step="1"><button id="autoCap">Auto</button>')+
-    slider('flowScale','Flow scale',25,100,5)+'<p class="note" id="generationInfo"></p></article>'+
+    slider('flowScale','Flow scale',25,100,5)+check('fgIndicator','Show indicator')+'<p class="note" id="generationInfo"></p></article>'+
     '<article id="nativeCards">'+head('Capture & rendering')+select('captureApi','Capture API')+select('latency','Max latency')+
     check('lsHdr','HDR support')+'<p class="note">Default sync · Queue target 1 · G-Sync support</p></article></div>'+
     '<div class="stack quality"><article>'+head('Scaling','toggleUpscale','Ctrl+Shift+X')+
-    select('mode','Type')+select('preset','Priority')+check('compare','Split preview')+slider('split','Original side',1,99,1)+
+    select('mode','Type')+select('preset','Priority')+check('compare','Split preview')+slider('split','Original side',1,99,1)+check('indicator','Show indicator')+
     '<p id="qualityNote" class="note"></p></article>'+
-    '<article>'+head('Playback')+select('power','Power')+check('indicator','Show preset and FPS')+
+    '<article>'+head('Playback')+select('power','Power')+check('showFps','Show FPS (input / output)')+
     (desktop?check('players','Enhance players and browsers without the extension')+check('startup','Open on Windows startup'):check('hdrPriority','RTX Video HDR compatibility'))+
     check('nativeHdr','Upscale native HDR in fullscreen')+check('originalSdr','Original video on HDR displays')+
     '<p id="hdrNote" class="note"></p></article></div></section>'+
-    '<div class="links"><span id="connection"></span>'+(desktop?'<button id="update" hidden>Restart to update</button><button id="folder">Open extension folder ↗</button>':'')+'</div>'+
+    '<div class="links"><span id="connection"></span>'+(desktop?'<button id="folder">Open extension folder ↗</button>':'')+'</div>'+
     (desktop?'<details><summary>Playback details & shortcuts</summary><p class="note" id="gpu"></p><p class="note" id="shortcuts"></p></details>':'')+
     '</main><main id="studio" hidden></main>';
   const show=(id,on)=>$(id).hidden=!on;
@@ -146,7 +146,7 @@
     if(!s){$('status').textContent='Disconnected';$('info').textContent='Start the desktop app.';return;}
     const fg=s.frames!==1,external=s.fgEngine==='lsfg',on=!!s.upscale||fg;
     const fields={...s,mode:s.upscale?(s.mode==='experimental'?'aggressive':s.mode):'off',cadence:s.frames===0?'adaptive':'fixed',
-      multiplier:Math.max(2,s.frames),dynamicFps:s.dynamicFps||'',fgEngine:fg?s.fgEngine:'off',startup:data.startup,hdrPriority:data.hdrPriority};
+      multiplier:Math.max(2,s.frames),dynamicFps:s.dynamicFps||'',showFps:s.showFps??s.indicator,fgIndicator:s.fgIndicator??s.indicator,fgEngine:fg?s.fgEngine:'off',startup:data.startup,hdrPriority:data.hdrPriority};
     for(const [key,value] of Object.entries(fields)){
       const input=$(key);if(!input||dragging===key)continue;
       if(input.type==='checkbox')input.checked=!!value;

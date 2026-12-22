@@ -18,4 +18,14 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: dotnet publish desktop -c Release -p:NuGetAudit=false -o out -v minimal
-      - run: ./tests/locate.ps1 -App "$PWD/out/FrameRefine.exe"
+      - run: Copy-Item extension out/extension -Recurse
+      - name: Enhanced picture on screen
+        run: ./tests/overlay.ps1 -App "$PWD/out/FrameRefine.exe" -Shots "$PWD/shots"
+      - name: Find videos
+        if: always()
+        run: ./tests/locate.ps1 -App "$PWD/out/FrameRefine.exe"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots

@@ -46,6 +46,7 @@ sealed class BrowserVideo : IDisposable
 
     public BrowserVideo(PlayerTarget target,DriverType driver=DriverType.Hardware)
     {
+        if(Bridge.Isolated)driver=DriverType.Warp;
         window=target;
         var interop=GraphicsCaptureItem.As<CaptureInterop>();
         var pointer=interop.CreateForWindow(target.Handle,ItemId);
@@ -92,6 +93,7 @@ sealed class BrowserVideo : IDisposable
         }catch(Exception e){Players.Trace("Capture outline "+e.Message);}
     }
 
+    public void Hurry(){lock(gate)locator.Hurry();}
     public bool Matches(PlayerTarget target)=>Failure==null && target.Handle==window.Handle && target.Frame==window.Frame &&
         target.Video==window.Video && target.Hdr==window.Hdr;
 
