@@ -112,7 +112,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       layout:'auto', vertex:{module,entryPoint:'vertex'},
       fragment:{module,entryPoint:'fragment',targets:[{format}]}
     });
-    await Promise.all(['decode','playerDecode','restoreY','restoreX','compose','clean','reconstruct','motion','history','stabilize'].map(async name => {
+    await Promise.all(['decode','playerDecode','restoreY','restoreX','compose','clean','edges','edgesFull','reconstruct','motion','history','stabilize'].map(async name => {
       this.pipelines[name] = await this.compile(shaders[name],name);
     }));
     // Eight bits per color hold an SDR picture and take half the bandwidth.
@@ -160,9 +160,14 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     // Compile separately from presentation. Keep the spatial renderer running
     // until every pass of the selected model is available.
     const stages=FrameRefineShaders.stages(FrameRefineModels[width],!!this.device.features?.has('shader-f16'));
-    Promise.all(stages.map(async ({code,...stage})=>({
-      ...stage,pipeline:await this.compile(code,stage.label)
-    }))).then(stages => {
+    Promise.all(stages.map(async ({views,...stage})=>{
+      stage.views={};
+      // Only the 16 channel model runs on mirrored views and a second scale.
+      await Promise.all(Object.entries(views).filter(([view])=>!view || width===16).map(async ([view,{code,gather}])=>{
+        stage.views[view]={gather,pipeline:await this.compile(code,stage.label+' '+view)};
+      }));
+      return stage;
+    })).then(stages => {
       network.stages=stages;
       network.status='ready';
     }).catch(error => {
@@ -208,7 +213,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
 
   allocate(w,h,ow,oh,model,views=1,cascade=false,aggressive=false,trial=false,full=null,restore=null) {
     this.refined=(trial || (aggressive && !!model)) && !!this.refiner;
-    const key=[w,h,ow,oh,model,views,+cascade,+this.fgOnly,+trial,this.refined?this.refiner.hash:'',full,restore?.key].join('/');
+    const key=[w,h,ow,oh,model,views,+cascade,+aggressive,+this.fgOnly,+trial,this.refined?this.refiner.hash:'',full,restore?.key].join('/');
     if (this.allocation===key) return;
     this.release();
     this.allocation=key;
@@ -237,6 +242,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.flow=this.texture(Math.ceil(ow/block),Math.ceil(oh/block));
     this.inverse=this.texture(this.flow.width,this.flow.height);
     this.priorFlow=this.texture(this.flow.width,this.flow.height);
+    const outputs=Array.from({length:aggressive?4:2},()=>this.texture(w,h));
+    this.passes.push({name:'edges',pipeline:this.pipelines[aggressive?'edgesFull':'edges'],inputs:[this.base],outputs});
+    this.edges=aggressive?outputs:[outputs[0],outputs[1],outputs[0],outputs[1]];
     const pool=[];
     this.prediction=this.planNetwork(this.base,model,pool);
     if(!model && trial){
@@ -246,13 +254,10 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     if(views>1){
       // Every view uses the same trained weights. Reuse the feature maps,
       // keeping only the final packed prediction for each orientation.
-      const predictions=[this.prediction], mirrored=this.texture(w,h);
-      for(const op of views===4?['flipX','flipY','flipXY']:['flipXY']){
-        this.passes.push({pipeline:this.pipelines[op],inputs:[this.base],output:mirrored});
-        predictions.push(this.planNetwork(mirrored,model,pool));
-      }
-      this.prediction=mirrored;
-      this.passes.push({pipeline:this.pipelines['fuse'+views],inputs:predictions,output:mirrored});
+      const predictions=[this.prediction];
+      for(const view of views===4?['x','y','xy']:['xy'])predictions.push(this.planNetwork(this.base,model,pool,view));
+      this.prediction=pool.pop();
+      this.passes.push({pipeline:this.pipelines['fuse'+views],inputs:predictions,output:this.prediction});
     }
     if(this.refined){
       const [a,b,c,d,e]=this.refiner.pipelines;
@@ -266,13 +271,14 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     }
     this.highPass=this.prediction;
     if(cascade){
-      const lattice=this.texture(w*2,h*2);
-      this.passes.push({pipeline:this.pipelines.unpack,inputs:[this.prediction],output:lattice});
-      this.highPass=this.planNetwork(lattice,model,[]);
+      this.highPass=this.planNetwork(this.prediction,cascade===true?model:cascade,[],'packed');
     }
   }
 
-  planNetwork(input,model,pool) {
+  // The view is '', a mirrored 'x', 'y' or 'xy', or 'packed' to work on the 2x
+  // lattice of an earlier prediction.
+  planNetwork(input,model,pool,view='') {
+    const scale=view==='packed'?2:1;
     const maps=new Map([[-1,input]]);
     const stages=this.networks[model]?.stages || [];
     let result=input;
@@ -280,10 +286,10 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     for (const [i,stage] of stages.entries()) {
       const inputs=stage.inputs.map(id=>maps.get(id));
       const outputs=stage.outputs.map(id=>{
-        maps.set(id,result=pool.pop() || this.texture(input.width,input.height));
+        maps.set(id,result=pool.pop() || this.texture(input.width*scale,input.height*scale));
         return result;
       });
-      this.passes.push({pipeline:stage.pipeline,inputs,outputs,gather:stage.gather});
+      this.passes.push({...stage.views[i?'':view],block:2,inputs,outputs});
       for (const id of stage.inputs) {
         if (id>=0 && !stages.slice(i+1).some(s=>s.inputs.includes(id)))pool.push(maps.get(id));
       }
@@ -356,14 +362,14 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   runNetworkPass(encoder,step) {
     // Sources and targets in the network are fixed until the next allocation.
     // Reuse the binding objects for all views and every subsequent frame.
-    const {pipeline,inputs,gather}=step;
+    const {pipeline,inputs,gather,block=1}=step;
     const outputs=step.outputs || [step.output];
     step.group ??= this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
       entries:[...[...inputs,...outputs].map(t=>t.view),...gather?[this.sampler]:[]].map((resource,binding)=>({binding,resource}))});
     this.compute(encoder,pass=>{
       pass.setPipeline(pipeline);
       pass.setBindGroup(0,step.group);
-      pass.dispatchWorkgroups(Math.ceil(outputs[0].width/8),Math.ceil(outputs[0].height/8));
+      pass.dispatchWorkgroups(Math.ceil(outputs[0].width/8/block),Math.ceil(outputs[0].height/8/block));
     });
   }
 
@@ -434,7 +440,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       if(this.full)this.run(enc,'playerDecode',[external],this.full);
     this.run(enc,'clean',[this.raw],this.base);
     for (const step of this.passes) this.runNetworkPass(enc,step);
-    this.run(enc,'reconstruct',[this.base,this.prediction,this.highPass],this.restore?.inner||this.fresh);
+    this.run(enc,'reconstruct',[this.base,this.prediction,this.highPass,...this.edges],this.restore?.inner||this.fresh);
     if(this.restore)this.pass(enc,'compose',[this.restore.inner.view,this.full.view,this.raw.view,this.restore.box,this.restore.exact],this.fresh);
     [this.older,this.old,this.current]=[this.old,this.current,this.older];
     const vectors=steady && this.measured;

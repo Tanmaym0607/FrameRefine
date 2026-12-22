@@ -154,7 +154,8 @@ globalThis.FrameRefineShaders = (() => {
   }
   // Turn a model into as few passes as possible, with unchanged arithmetic.
   // Layers that read the same neighbourhood share one shader and one set of
-  // texture reads, with an output for each feature map. A 1x1 layer runs
+  // texture reads, with an output for each feature map. An invocation covers
+  // 2x2 pixels, because neighbours need mostly the same inputs. A 1x1 layer runs
   // directly on the values its shader has just computed. WebGPU guarantees
   // four storage textures per shader, which is exactly the widest layer.
   function stages(model,half=false) {
@@ -169,7 +170,7 @@ globalThis.FrameRefineShaders = (() => {
         const m=/^res \+= (?:((?:vec4f|mat4x4f)\([^)]*\)) \* )?read(\d)\(p\+vec2i\(([^)]*)\)\)(\.x)?;$/.exec(line);
         if(m){
           const [x,y=x]=m[3].split(',').map(Number);
-          terms.push({weight:m[1],from:from[m[2]],x,y,red:!!m[4]});
+          terms.push({weight:m[1],numbers:m[1]?.slice(m[1].indexOf('(')+1,-1).split(',').map(Number),from:from[m[2]],x,y,red:!!m[4]});
         }else tail+=line;
       }
       return {id,from,bias:lines[0].replace('var res','').replace(';',''),terms,tail};
@@ -183,53 +184,122 @@ globalThis.FrameRefineShaders = (() => {
       else stages.push([layer]);
     }
     const type=half?'f16':'f32';
+    const make=(inputs,outputs,body,sampler)=>`${half?'enable f16;':''}
+      alias V=vec4<${type}>;
+      alias M=mat4x4<${type}>;
+      ${inputs.map((_,i)=>`@group(0) @binding(${i}) var t${i}: texture_2d<f32>;`).join('\n')}
+      ${outputs.map((_,i)=>`@group(0) @binding(${inputs.length+i}) var o${i}: texture_storage_2d<rgba16float,write>;`).join('\n')}
+      ${sampler?`@group(0) @binding(${inputs.length+outputs.length}) var near: sampler;`:''}
+      @compute @workgroup_size(8,8)
+      fn main(@builtin(global_invocation_id) id: vec3u) {
+        let dim=textureDimensions(o0);
+        let p=vec2i(id.xy)*2;
+        if(any(p>=vec2i(dim))){return;}
+        let end=vec2i(textureDimensions(t0))-1;
+        ${body}
+      }`;
+    const V=w=>w.replace(/^vec4f/,'V').replace(/^mat4x4f/,'M');
+    const read=(map,x,y)=>`V(textureLoad(t${map},clamp(p+vec2i(${x},${y}),vec2i(0),end),0))`;
     return stages.map((stage,index)=>{
       const own=new Set(stage.map(l=>l.id));
       const outputs=stage.filter(l=>l.id===layers.length-1 ||
         stages.slice(index+1).some(s=>s.some(m=>m.from.includes(l.id)))).map(l=>l.id);
       const inputs=[...new Set(stage.flatMap(l=>l.terms.map(t=>t.from)))].filter(id=>!own.has(id));
-      const gather=stage[0].terms[0].red;
+      const first=stage.filter(l=>!l.from.some(id=>own.has(id)));
+      const then=stage.filter(l=>l.from.some(id=>own.has(id)));
+      const info={inputs,outputs,label:'Network '+index};
+      // Values of one pixel: r<layer>, or r<layer>_<x><y> inside a block.
+      const activate=(l,at)=>l.tail.replace(/vec4f/g,'V').replace(/\bres\b/g,'r'+l.id+at)+'\n';
+      const start=(l,at)=>`var r${l.id+at}=V${l.bias.slice(l.bias.indexOf('('))};\n`;
+      const finish=(at,x,y)=>then.map(l=>start(l,at)+l.terms.map(t=>
+        `r${l.id+at}+=${t.weight?V(t.weight)+'*':''}${own.has(t.from)?'r'+t.from+at:read(inputs.indexOf(t.from),x,y)};\n`).join('')+activate(l,at)).join('')+
+        outputs.map((id,i)=>`textureStore(o${i},p+vec2i(${x},${y}),vec4f(r${id+at}));\n`).join('');
+      const four=[[0,0],[0,1],[1,0],[1,1]];
+
+      if(stage[0].terms[0].red){
+        // The first layer looks at 5x5 luminance values. A 2x2 block of
+        // results needs 6x6 of them, which is nine reads. Mirrored views and
+        // the packed 2x lattice of the second scale are read in place.
+        const views={};
+        for(const view of ['','x','y','xy','packed']){
+          const flipX=view.includes('x'), flipY=view.includes('y') && view!=='packed', packed=view==='packed';
+          let code='let size=vec2f(dim);\n';
+          for(let x=0;x<3;x++)for(let y=0;y<3;y++){
+            const g=`g${x}${y}`;
+            if(packed){
+              code+=`var ${g}=textureLoad(t0,clamp(p/2+vec2i(${x-1},${y-1}),vec2i(0),end),0);\n`;
+              // Repeat the outermost lattice line, not the outermost texel.
+              if(x===0)code+=`if(p.x==0){${g}=${g}.xyxy;}\n`;
+              if(x===2)code+=`if(p.x/2==end.x){${g}=${g}.zwzw;}\n`;
+              if(y===0)code+=`if(p.y==0){${g}=${g}.xxzz;}\n`;
+              if(y===2)code+=`if(p.y/2==end.y){${g}=${g}.yyww;}\n`;
+            }else{
+              const at=`vec2f(p)+vec2f(${2*x-1},${2*y-1})`;
+              code+=`let ${g}=textureGather(0,t0,near,${view?`vec2f(${flipX?'size.x-':''}(${at}).x,${flipY?'size.y-':''}(${at}).y)`:`(${at})`}/size);\n`;
+            }
+          }
+          const value=(x,y)=>{
+            const right=(x&1)!==+flipX, low=(y&1)!==+flipY;
+            return `${type}(g${(x+2)>>1}${(y+2)>>1}.${packed?'xyzw'[(x&1)*2+(y&1)]:low?(right?'y':'x'):(right?'z':'w')})`;
+          };
+          for(const [x,y] of four){
+            const at='_'+x+y;
+            for(const l of first)code+=start(l,at)+`r${l.id+at}+=${l.terms.map(t=>V(t.weight)+'*'+value(t.x+x,t.y+y)).join('+\n')};\n`+(l.tail?activate(l,at):'');
+            code+=finish(at,x,y);
+          }
+          views[view]={code:make(inputs,outputs,code,!packed),gather:!packed};
+        }
+        return {...info,views};
+      }
+
+      // Winograd's F(2x2,3x3): the same convolution for a 2x2 block of
+      // results with 16 products per channel pair in place of 36, and 16 reads
+      // of each map in place of 36. Half precision keeps every input map in
+      // registers at once. Full precision takes them one after the other, for
+      // the same number of registers and a few more additions.
+      const maps=[...new Set(first.flatMap(l=>l.terms.map(t=>inputs.indexOf(t.from))))];
+      const G=[[1,0,0],[.5,.5,.5],[.5,-.5,.5],[0,0,1]];
+      const lines=['%0-%2','%1+%2','%2-%1','%1-%3'];
       let code='';
-      const emit=group=>{
-        for(const l of group)code+=`var r${l.id}=V${l.bias.slice(l.bias.indexOf('('))};\n`;
-        // One read feeds every sibling. Keep the original order of additions.
-        const reads=new Map();
-        for(const l of group)for(const t of l.terms){
-          const key=[t.from,t.x,t.y].join();
-          if(!reads.has(key))reads.set(key,{...t,uses:[]});
-          reads.get(key).uses.push([l.id,t.weight?.replace(/^vec4f/,'V').replace(/^mat4x4f/,'M')]);
+      for(const l of first)for(const [x,y] of four)code+=start(l,'_'+x+y);
+      for(const group of half?[maps]:maps.map(m=>[m])){
+        code+='{\n';
+        for(const i of group)for(let x=0;x<4;x++){
+          for(let y=0;y<4;y++)code+=`let x${i}${x}${y}=${read(i,x-1,y-1)};\n`;
+          for(let b=0;b<4;b++)code+=`let y${i}${x}${b}=${lines[b].replace(/%(\d)/g,`x${i}${x}$1`)};\n`;
         }
-        for(const r of reads.values()){
-          const value=own.has(r.from)?'r'+r.from:
-            gather?`${type}(g${(r.x+2)>>1}${(r.y+2)>>1}.${r.y&1?(r.x&1?'y':'x'):(r.x&1?'z':'w')})`:
-            `V(textureLoad(t${inputs.indexOf(r.from)},clamp(p+vec2i(${r.x},${r.y}),vec2i(0),end),0))`;
-          code+=`{let t=${value};${r.uses.map(([id,w])=>`r${id}+=${w?w+'*t':'t'};`).join('')}}\n`;
+        for(let a=0;a<4;a++){
+          for(let b=0;b<4;b++){
+            for(const i of group)code+=`let d${i}${a}${b}=${lines[a].replace(/%(\d)/g,`y${i}$1${b}`)};\n`;
+            for(const l of first)code+=`let m${l.id}_${a}${b}=`+group.map(i=>{
+              const sum=Array(16).fill(0);
+              for(const t of l.terms)if(t.from===inputs[i]){
+                const w=G[a][t.x+1]*G[b][t.y+1];
+                if(w)t.numbers.forEach((n,k)=>sum[k]+=n*w);
+              }
+              return `M(${sum.map(n=>n.toFixed(10)).join(',')})*d${i}${a}${b}`;
+            }).join('+')+';\n';
+          }
+          for(const l of first){
+            const m=b=>`m${l.id}_${a}${b}`;
+            code+=`let u${l.id}_${a}0=${m(0)}+${m(1)}+${m(2)};let u${l.id}_${a}1=${m(1)}-${m(2)}-${m(3)};\n`;
+            for(const y of [0,1]){
+              if(a<3)code+=`r${l.id}_0${y}+=u${l.id}_${a}${y};`;
+              if(a>0)code+=`r${l.id}_1${y}${a===1?'+':'-'}=u${l.id}_${a}${y};`;
+            }
+          }
         }
-        for(const l of group)if(l.tail)code+=l.tail.replace(/vec4f/g,'V').replace(/\bres\b/g,'r'+l.id)+'\n';
-      };
-      if(gather)for(let x=0;x<3;x++)for(let y=0;y<3;y++)
-        code+=`let g${x}${y}=textureGather(0,t0,near,(vec2f(p)+vec2f(${2*x-1},${2*y-1}))/size);\n`;
-      emit(stage.filter(l=>!l.from.some(id=>own.has(id))));
-      emit(stage.filter(l=>l.from.some(id=>own.has(id))));
-      return {inputs,outputs,gather,label:'Network '+index,code:`${half?'enable f16;':''}
-        alias V=vec4<${type}>;
-        alias M=mat4x4<${type}>;
-        ${inputs.map((_,i)=>`@group(0) @binding(${i}) var t${i}: texture_2d<f32>;`).join('\n')}
-        ${outputs.map((_,i)=>`@group(0) @binding(${inputs.length+i}) var o${i}: texture_storage_2d<rgba16float,write>;`).join('\n')}
-        ${gather?`@group(0) @binding(${inputs.length+outputs.length}) var near: sampler;`:''}
-        @compute @workgroup_size(8,8)
-        fn main(@builtin(global_invocation_id) id: vec3u) {
-          let dim=textureDimensions(o0);
-          if(any(id.xy>=dim)){return;}
-          let p=vec2i(id.xy);
-          let end=vec2i(dim)-1;
-          let size=vec2f(dim);
-          ${code}
-          ${outputs.map((id,i)=>`textureStore(o${i},p,vec4f(r${id}));`).join('\n')}
-        }`};
+        code+='}\n';
+      }
+      for(const [x,y] of four){
+        const at='_'+x+y;
+        for(const l of first)if(l.tail)code+=activate(l,at);
+        code+=finish(at,x,y);
+      }
+      return {...info,views:{'':{code:make(inputs,outputs,code)}}};
     });
   }
-  // Flip the input, run the trained network, then undo BOTH the pixel
+  // Mirrored views read a flipped input. Undo BOTH the pixel
   // transform and the packed subpixel permutation before averaging views.
   const viewPass=(count,code)=>network({inputs:Array.from({length:count}),code:
     'let end=vec2i(textureDimensions(tex0))-vec2i(1);'+code});
@@ -245,9 +315,6 @@ globalThis.FrameRefineShaders = (() => {
         let b=read0(clamp(p+vec2i(0,d.y),vec2i(0),end)).x;
         res[i]=(9.*center+3.*(a+b)+read0(clamp(p+d,vec2i(0),end)).x)/16.;
       }`),
-    flipX:viewPass(1,'let res=read0(vec2i(end.x-p.x,p.y));'),
-    flipY:viewPass(1,'let res=read0(vec2i(p.x,end.y-p.y));'),
-    flipXY:viewPass(1,'let res=read0(end-p);'),
     fuse2:viewPass(2,'let res=.5*(read0(p)+read1(end-p).wzyx);'),
     fuse4:viewPass(4,`
       let a=read0(p);
@@ -256,42 +323,69 @@ globalThis.FrameRefineShaders = (() => {
       let d=read3(end-p).wzyx;
       let mean=.25*(a+b+c+d);
       let mid=.5*((a+b+c+d)-min(min(a,b),min(c,d))-max(max(a,b),max(c,d)));
-      let res=mix(mean,mid,.25);`),
-    unpack:viewPass(1,`
-      let val=read0(p/2)[(p.x%2)*2+p.y%2];
-      let res=vec4f(val);`)
+      let res=mix(mean,mid,.25);`)
   };
+  // Neighbour differences of the source, once per source pixel. They are linear,
+  // so sampling them between pixels gives what sampling every neighbour would.
+  const edges=full=>`
+    @group(0) @binding(0) var base: texture_2d<f32>;
+    ${(full?['cross','wide','shape','wideY']:['cross','wide']).map((name,i)=>
+      `@group(0) @binding(${i+1}) var ${name}: texture_storage_2d<rgba16float,write>;`).join('\n')}
+    @compute @workgroup_size(8,8)
+    fn main(@builtin(global_invocation_id) id: vec3u) {
+      let p=vec2i(id.xy);
+      let end=vec2i(textureDimensions(base))-1;
+      if(any(p>end)){return;}
+      let left=textureLoad(base,max(p-vec2i(1,0),vec2i(0)),0);
+      let right=textureLoad(base,min(p+vec2i(1,0),end),0);
+      let top=textureLoad(base,max(p-vec2i(0,1),vec2i(0)),0);
+      let bottom=textureLoad(base,min(p+vec2i(0,1),end),0);
+      let far=.25*(textureLoad(base,max(p-vec2i(2,0),vec2i(0)),0).x+textureLoad(base,min(p+vec2i(2,0),end),0).x+
+                   textureLoad(base,max(p-vec2i(0,2),vec2i(0)),0).x+textureLoad(base,min(p+vec2i(0,2),end),0).x);
+      textureStore(cross,p,vec4f(left.x,right.x,top.x,bottom.x));
+      textureStore(wide,p,vec4f(right.yzw-left.yzw,far));
+      ${full?`let c=textureLoad(base,p,0).x;
+      textureStore(shape,p,vec4f(c,right.x-left.x,bottom.x-top.x,4.*c-left.x-right.x-top.x-bottom.x));
+      textureStore(wideY,p,vec4f(bottom.yzw-top.yzw,0.));`:''}
+    }`;
   // Subpixel index = x*2+y per FSRCNNX aggregation pass. Sample the packed
   // prediction directly so the second scale can be non-integral.
-  const reconstruct = compute(['base','prediction','highPass'], `
+  const reconstruct = compute(['base','prediction','highPass','cross','wide','shape','wideY'], `
     let n = vec2f(textureDimensions(base));
     let d = 1./n;
     let c = sampleAt(base,uv);
-    let left = sampleAt(base,uv-vec2f(d.x,0)).x;
-    let right = sampleAt(base,uv+vec2f(d.x,0)).x;
-    let top = sampleAt(base,uv-vec2f(0,d.y)).x;
-    let bottom = sampleAt(base,uv+vec2f(0,d.y)).x;
+    let around = sampleAt(cross,uv);
+    let left = around.x;
+    let right = around.y;
+    let top = around.z;
+    let bottom = around.w;
     let low = min(min(left,right),min(top,bottom));
     let high = max(max(left,right),max(top,bottom));
     let contrast = high-low;
     let fine = u.detail>.5 && u.strength>.5;
     var y = c.x;
     if(u.neural>0.0) {
-      let coord = uv*(n*2.)-.5;
-      let a = vec2i(floor(coord));
-      let f = fract(coord);
-      let row1 = mix(subpixel(a),subpixel(a+vec2i(1,0)),f.x);
-      let row2 = mix(subpixel(a+vec2i(0,1)),subpixel(a+vec2i(1,1)),f.x);
-      var predictionY = mix(row1,row2,f.y);
-      // Resample the predicted 2x lattice with a bounded cubic filter at
-      // non-integer scales. Exact 2x output already hits the sample centers.
-      if(fine && any(abs(u.size-2.*n)>.5*vec2f(1.))) {
-        var cubic=vec4f(0.);
-        for(var i=0;i<4;i++){
-          let q=a+vec2i(0,i-1);
-          cubic[i]=catmull(vec4f(subpixel(q-vec2i(1,0)),subpixel(q),subpixel(q+vec2i(1,0)),subpixel(q+vec2i(2,0))),f.x);
+      var predictionY:f32;
+      if(all(dim==2*textureDimensions(base))) {
+        // Exact 2x output hits the sample centers.
+        predictionY = subpixel(p);
+      } else {
+        let coord = uv*(n*2.)-.5;
+        let a = vec2i(floor(coord));
+        let f = fract(coord);
+        if(fine) {
+          // Resample the predicted 2x lattice with a bounded cubic filter at
+          // non-integer scales.
+          let v = lattice(a-1);
+          let mid = mix(vec2f(v[1].y,v[2].y),vec2f(v[1].z,v[2].z),f.x);
+          predictionY = mix(mid.x,mid.y,f.y);
+          let cubic=vec4f(catmull(v[0],f.x),catmull(v[1],f.x),catmull(v[2],f.x),catmull(v[3],f.x));
+          predictionY+=clamp(catmull(cubic,f.y)-predictionY,-.024,.024);
+        } else {
+          let row1 = mix(subpixel(a),subpixel(a+vec2i(1,0)),f.x);
+          let row2 = mix(subpixel(a+vec2i(0,1)),subpixel(a+vec2i(1,1)),f.x);
+          predictionY = mix(row1,row2,f.y);
         }
-        predictionY+=clamp(catmull(cubic,f.y)-predictionY,-.024,.024);
       }
       if(u.cascade>.5){
         // A second neural stage predicts a 4x lattice. Limit the innovation
@@ -320,9 +414,9 @@ globalThis.FrameRefineShaders = (() => {
       // A second, wider band restores weak local texture. Reduce the
       // contribution at strong edges and bound overshoot in the final clamp.
       let near=.25*(left+right+top+bottom);
-      let far=.25*(sampleAt(base,uv+vec2f(2.*d.x,0.)).x+sampleAt(base,uv-vec2f(2.*d.x,0.)).x+
-                   sampleAt(base,uv+vec2f(0.,2.*d.y)).x+sampleAt(base,uv-vec2f(0.,2.*d.y)).x);
       let textureWeight=smoothstep(.018,.085,contrast)*(1.-smoothstep(.15,.34,contrast));
+      var far=near;
+      if(textureWeight>0.){far=sampleAt(wide,uv).w;}
       // The learned prediction has already restored sharp edges. Emphasize
       // contrast where it still looks like the filtered input, not its overshoot.
       let confidence=smoothstep(.005,.04,abs(y-c.x));
@@ -346,17 +440,14 @@ globalThis.FrameRefineShaders = (() => {
         let sign=select(-1.,1.,i>=2);
         let delta=select(vec2f(3.,1.),vec2f(-1.,3.),i%2==1)*sign*d;
         let v=uv+delta;
-        let m=sampleAt(base,v).x;
-        let a=sampleAt(base,v-vec2f(d.x,0)).x;
-        let b=sampleAt(base,v+vec2f(d.x,0)).x;
-        let e=sampleAt(base,v-vec2f(0,d.y)).x;
-        let f=sampleAt(base,v+vec2f(0,d.y)).x;
-        let diff=(vec4f(m,b-a,f-e,4.*m-a-b-e-f)-here)*vec4f(7.,6.,6.,3.);
+        let there=sampleAt(shape,v);
+        let diff=(there-here)*vec4f(7.,6.,6.,3.);
         let weight=1./(1.+dot(diff,diff));
         let phase=fract(uv*n)-.5;
         let sub=v+phase*d;
-        var band=sampleAt(base,sub).x-m;
-        if(u.neural>.5){
+        var band:f32;
+        if(u.neural<=.5){band=sampleAt(base,sub).x-there.x;}
+        else{
           let packed=sampleAt(prediction,sub);
           let t=smoothstep(vec2f(-.5),vec2f(.5),phase);
           let highRes=mix(mix(packed.x,packed.y,t.y),mix(packed.z,packed.w,t.y),t.x);
@@ -375,13 +466,9 @@ globalThis.FrameRefineShaders = (() => {
     if(u.aggressive>.5 && u.neural>.5 && contrast>.01){
       // Local luma/chroma regression transfers only correlated color edges.
       // Work in opponent color so the neural luminance stays unchanged.
-      let a=sampleAt(base,uv-vec2f(d.x,0));
-      let b=sampleAt(base,uv+vec2f(d.x,0));
-      let e=sampleAt(base,uv-vec2f(0,d.y));
-      let f=sampleAt(base,uv+vec2f(0,d.y));
-      let dx=b-a;
-      let dy=f-e;
-      let slope=((dx.yzw-dx.x)*dx.x+(dy.yzw-dy.x)*dy.x)/(dx.x*dx.x+dy.x*dy.x+.0025);
+      let dx=right-left;
+      let dy=bottom-top;
+      let slope=((sampleAt(wide,uv).xyz-dx)*dx+(sampleAt(wideY,uv).xyz-dy)*dy)/(dx*dx+dy*dy+.0025);
       color+=clamp(slope*(y-c.x)*.64,vec3f(-.024),vec3f(.024));
     }
     textureStore(dest,p,vec4f(color,y));
@@ -389,6 +476,32 @@ globalThis.FrameRefineShaders = (() => {
     fn four(xy:vec2i)->f32{
       let q=clamp(xy,vec2i(0),vec2i(textureDimensions(highPass))*2-1);
       return textureLoad(highPass,q/2,0)[(q.x%2)*2+q.y%2];
+    }
+    // The packed prediction, continued past its borders by the last line.
+    fn cell(q:vec2i,end:vec2i,border:bool)->vec4f{
+      var v=textureLoad(prediction,clamp(q,vec2i(0),end),0);
+      if(border){
+        v=select(select(v,v.xyxy,q.x<0),v.zwzw,q.x>end.x);
+        v=select(select(v,v.xxzz,q.y<0),v.yyww,q.y>end.y);
+      }
+      return v;
+    }
+    // Four by four values of the 2x lattice, as rows. They always lie within
+    // nine texels, so nothing is read twice.
+    fn line(a:vec4f,b:vec4f,c:vec4f,odd:bool)->array<vec4f,2>{
+      return array<vec4f,2>(select(vec4f(a.xz,b.xz),vec4f(a.z,b.xz,c.x),odd),
+        select(vec4f(a.yw,b.yw),vec4f(a.w,b.yw,c.y),odd));
+    }
+    fn lattice(xy:vec2i)->array<vec4f,4>{
+      let q=xy>>vec2u(1);
+      let odd=(xy&vec2i(1))==vec2i(1);
+      let end=vec2i(textureDimensions(prediction))-1;
+      let border=any(q<vec2i(0)) || any(q+2>end);
+      let r0=line(cell(q,end,border),cell(q+vec2i(1,0),end,border),cell(q+vec2i(2,0),end,border),odd.x);
+      let r1=line(cell(q+vec2i(0,1),end,border),cell(q+vec2i(1,1),end,border),cell(q+vec2i(2,1),end,border),odd.x);
+      if(!odd.y){return array<vec4f,4>(r0[0],r0[1],r1[0],r1[1]);}
+      let r2=line(cell(q+vec2i(0,2),end,border),cell(q+vec2i(1,2),end,border),cell(q+vec2i(2,2),end,border),odd.x);
+      return array<vec4f,4>(r0[1],r1[0],r1[1],r2[0]);
     }
     fn catmull(v:vec4f,t:f32)->f32{
       return v.y+.5*t*(v.z-v.x+t*(2.*v.x-5.*v.y+4.*v.z-v.w+t*(3.*(v.y-v.z)+v.w-v.x)));
@@ -921,6 +1034,6 @@ globalThis.FrameRefineShaders = (() => {
     }
     return shaders;
   }
-  return {residual,decode,playerDecode,restoreY:undo(true),restoreX:undo(false),compose,clean,network,stages,ensemble,reconstruct,motion,history,stabilize,present,
+  return {residual,decode,playerDecode,restoreY:undo(true),restoreX:undo(false),compose,clean,network,stages,ensemble,edges:edges(false),edgesFull:edges(true),reconstruct,motion,history,stabilize,present,
     frameGen:{fgSmall,fgHalf,fgTop:search('top'),fgMid:search('mid'),fgLast:search('last'),fgCut,fgTidy,fgMoment},fgFinish,fgShow};
 })();
