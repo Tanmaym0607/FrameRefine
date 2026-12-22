@@ -69,7 +69,10 @@ jobs:
           Set-Content "$root/backup-test/keep.txt" 'keep'
           Start-Process "$root/FrameRefine.exe" -ArgumentList '--tray'
           Start-Sleep 6
-          $update=Start-Process $setup -ArgumentList '--update' -Wait -PassThru
+          # Not -Wait: that also waits for the app the update starts.
+          $update=Start-Process $setup -ArgumentList '--update' -PassThru
+          $update.Handle | Out-Null
+          if(-not $update.WaitForExit(180000)){throw 'The update did not finish'}
           Get-Content "$env:LOCALAPPDATA/FrameRefine/update.log"
           if($update.ExitCode){throw 'The update failed'}
           if((Get-FileHash "$root/extension/popup.js").Hash -ne (Get-FileHash extension/popup.js).Hash){throw 'The update did not replace the program files'}
