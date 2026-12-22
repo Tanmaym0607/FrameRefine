@@ -338,7 +338,7 @@ sealed class Coordinator
         try {
             File.WriteAllText(Path.Combine(Bridge.Folder,"browser-status.json"),JsonSerializer.Serialize(new{
                 time=DateTime.Now.ToString("HH:mm:ss"),capture=CaptureStatus,pipeline=Pipeline,app=typeof(Coordinator).Assembly.GetName().Version?.ToString(3),
-                Enabled,Settings.Suspended,Online,browsers=clients.Values.Select(r=>new{
+                Enabled,Settings.Suspended,Settings.Power,Online,browsers=clients.Values.Select(r=>new{
                     r.Browser,r.Score,r.Reported,inUse=InUse(r),r.Scaled,window=r.Window!=IntPtr.Zero,age=Environment.TickCount64-r.At,
                     r.Stats?.State,r.Stats?.Reason,r.Stats?.Client,r.Stats?.Source,r.Stats?.Output,r.Stats?.Mode,r.Stats?.Path,r.Stats?.Fps,r.Stats?.Rendered,r.Stats?.Ms,r.Stats?.Refresh,r.Stats?.Timing}),
                 history

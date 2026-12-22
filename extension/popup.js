@@ -44,6 +44,7 @@
   document.body.innerHTML=
     '<nav><button id="upscalingTab" aria-selected="true">'+(desktop?'Playback':'Upscaling')+'</button>'+
     '<button id="generationTab" aria-selected="false">'+(desktop?'Image processing':'Frame generation')+'</button>'+
+    (desktop?'<button id="experimentalTab" aria-selected="false">Experimental</button>':'')+
     '<button id="settingsTab" aria-selected="false">Settings</button>'+
     '<span class="end"><kbd>Shift + Alt + S</kbd><button id="togglePair">Pause</button>'+(desktop?'<button id="update" hidden>Restart to update</button>'+scaleButton:'')+'</span></nav>'+
     '<main id="video" data-tab="quality"><div class="status"><b id="status">Connecting…</b><span id="info"></span><button id="resume" hidden>Start FrameRefine</button>'+(desktop?'':scaleButton)+'</div>'+
@@ -59,29 +60,32 @@
     (desktop?check('startup','Open on Windows startup'):'')+'</article>'+
     (desktop?'<article>'+head('Updates')+check('autoUpdate','Update automatically')+
     '<div class="row"><span class="caption" id="version"></span><button id="checkUpdate">Check now</button></div>'+
-    '<div id="progress" hidden><i></i></div><p class="note" id="updateNote" role="status"></p></article>':'')+'</div>'+
+    '<div id="updateProgress" hidden><i></i></div><p class="note" id="updateNote" role="status"></p></article>':'')+'</div>'+
     '<div class="stack"><article>'+head('Video sources')+
     (desktop?check('players','Enhance players and browsers without the extension'):check('hdrPriority','RTX Video HDR compatibility'))+
     check('nativeHdr','Upscale native HDR in fullscreen')+check('originalSdr','Original video on HDR displays')+
     '<p id="hdrNote" class="note"></p></article></div></section>'+
     '<div class="links"><span id="connection"></span>'+(desktop?'<button id="folder">Open extension folder ↗</button>':'')+'</div>'+
     (desktop?'<details><summary>Playback details & shortcuts</summary><p class="note" id="gpu"></p><p class="note" id="shortcuts"></p></details>':'')+
-    '</main><main id="studio" hidden></main>';
+    '</main><main id="studio" hidden></main>'+(desktop?'<main id="experimental" hidden></main>':'');
   const show=(id,on)=>$(id).hidden=!on;
-  // 0: playback, 1: image processing or frame generation, 2: settings
+  // 0: playback, 1: image processing or frame generation, 2: settings, 3: experimental
   function tab(index){
-    ['upscalingTab','generationTab','settingsTab'].forEach((id,i)=>$(id).setAttribute('aria-selected',i===index));
-    const studio=desktop && index===1;
-    show('video',index!==2 && !studio);show('options',index===2);show('studio',studio);
+    ['upscalingTab','generationTab','settingsTab','experimentalTab'].forEach((id,i)=>$(id)?.setAttribute('aria-selected',i===index));
+    const studio=desktop && (index===1 || index===3);
+    show('video',index!==2 && !studio);show('options',index===2);show('studio',desktop && index===1);
     if(desktop){
+      show('experimental',index===3);
       show('togglePair',!studio);show('scale',!studio&&!!state?.scale);
       document.querySelector('kbd').hidden=studio;
-      if(studio)window.openImageStudio(state);
+      if(index===1)window.openImageStudio(state);
+      if(index===3)window.openExperimental(state);
     }else if(index!==2)$('video').dataset.tab=index?'generation':'quality';
   }
   $('upscalingTab').onclick=()=>tab(0);
   $('generationTab').onclick=()=>tab(1);
   $('settingsTab').onclick=()=>tab(2);
+  if(desktop)$('experimentalTab').onclick=()=>tab(3);
   $('scale').onclick=()=>post('scale');
   if(desktop){$('update').onclick=()=>post('update');$('checkUpdate').onclick=()=>post('checkUpdate');}
   for(const key of ['toggleFG','toggleUpscale','togglePair','folder'])if($(key))$(key).onclick=()=>post(key);
@@ -135,7 +139,7 @@
     show('settings',!!s);show('optionCards',!!s);show('resume',!s&&!desktop);
     // The desktop app owns the countdown, so it keeps running if this closes.
     const scale=s&&data.scale;
-    show('scale',!!scale && (!desktop || $('studio').hidden));
+    show('scale',!!scale && (!desktop || $('studio').hidden && $('experimental').hidden));
     if(scale){
       $('scale').textContent=scale.count?'Cancel · '+scale.count:scale.on?'Unscale':'Scale';
       $('scale').classList.toggle('on',scale.on && !scale.count);
@@ -184,8 +188,8 @@
       const u=data.update||{};
       $('version').textContent='Version '+(u.current||'');
       $('checkUpdate').disabled=u.state==='checking'||u.state==='downloading';
-      show('progress',u.state==='downloading');
-      $('progress').firstChild.style.width=(u.percent||0)+'%';
+      show('updateProgress',u.state==='downloading');
+      $('updateProgress').firstChild.style.width=(u.percent||0)+'%';
       $('updateNote').textContent=u.text || (s.autoUpdate?'New versions from GitHub install on their own when no video is playing.':'New versions are not installed on their own.');
       $('gpu').textContent=[m?.model,m?.adapter,m?.ms?m.ms+' ms':'',m?.viewport?'Player '+m.viewport:'',data.gpu].filter(Boolean).join(' · ');
       $('shortcuts').textContent=data.captureHint;

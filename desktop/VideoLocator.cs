@@ -111,6 +111,13 @@ sealed unsafe class VideoLocator
                 }
                 return Current;
             }
+            // A picture with a dark rim has no clear step to the bars.
+            if(Current==null && Filled() is {} filled){
+                stable=Near(filled,candidate,2)?stable+1:0;
+                candidate=filled;
+                if(stable>=1){quality=2;Publish(filled,"bars, movement");barred=true;}
+                return Current;
+            }
         }
         if(Current is {} shown){
             // Scrolling or a layout change moves the page around the picture.
@@ -119,9 +126,15 @@ sealed unsafe class VideoLocator
             if(!playing && idle>250){Memory?.Forget();Restart("still");return null;}
             Remember(shown);
         }
-        if(ticks<(fast || carry>0?3:6))return Current;
+        if(ticks<(fast || carry>0 || screen?3:6))return Current;
         quality=0;
-        var found=Find(playing || fast || carry>0);
+        var found=Find(playing || fast || carry>0 || screen);
+        // Few changes are enough between black bars. Elsewhere ask for more.
+        bool framed=screen && found is {} m && Middle(m) && Bars(m);
+        if(screen && !framed && !(playing || fast || carry>0)){
+            quality=0;
+            found=ticks<6?null:Find(false);
+        }
         // The page is back, but its window still shows the fullscreen picture.
         if(!screen && carry>0 && found is {} all && Whole(all))found=null;
         if(screen && found is {} odd && (Uneven(odd) || carry>32 && !Middle(odd) && odd.Width<width-4))found=null;
@@ -144,7 +157,7 @@ sealed unsafe class VideoLocator
             // A page that scrolled or loaded can leave a loose rectangle behind.
             bool better=quality==2 && shownQuality<2 && !Near(next,old,6);
             if(grows && stable>=5 && quality>=shownQuality || shrinks && stable>=(quality==2?6:16) || better && stable>=3)Publish(next,"adjusted");
-        }else if(stable>=(fast || known?1:quality<2?8:playing?2:6))Publish(next,fast?"shortcut":"movement");
+        }else if(stable>=(fast || known?1:quality<2?8:playing || framed?2:6))Publish(next,fast?"shortcut":"movement");
         return Current;
     }
     void Restart(string reason)
@@ -211,6 +224,30 @@ sealed unsafe class VideoLocator
         double near=0,far=0;
         for(int i=0;i<bar;i+=3,n++){near+=Lit(column,i);far+=Lit(column,size-1-i);}
         return near<n*.6 && far<n*.6;
+    }
+    // Movement that ends on both sides exactly where a usual picture shape does,
+    // with still black bars beyond.
+    Rectangle? Filled()
+    {
+        if(ticks<3)return null;
+        foreach(double shape in Shapes){
+            var r=Fitted(shape);
+            if(!Middle(r) || !Bars(r))continue;
+            bool column=r.Left>0;
+            int near=(column?r.Left:r.Top)/Cell,far=((column?r.Right:r.Bottom)+Cell-1)/Cell,size=column?cols:rows;
+            if(near<3 || size-far<3)continue;
+            if(Math.Min(Moving(column,near+1,near+4),Moving(column,far-4,far-1))>.15 &&
+               Math.Max(Moving(column,near-3,near),Moving(column,far,far+3))<.02)return r;
+        }
+        return null;
+    }
+    // Share of a band of cells that changed twice or more lately.
+    double Moving(bool column,int from,int to)
+    {
+        int length=column?rows:cols,n=0;
+        for(int line=from;line<to;line++)for(int i=0;i<length;i++)
+            if(BitOperations.PopCount((uint)bits[column?i*cols+line:line*cols+i])>=2)n++;
+        return n/(double)((to-from)*length);
     }
     // Without a media session only movement tells a video from a picture.
     bool Moves(Rectangle r)

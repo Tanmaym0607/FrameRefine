@@ -63,33 +63,102 @@ record PlayerTarget(IntPtr Handle,string Name,Rectangle Video,Rectangle Frame,bo
     public static string BrowserTitle(string process)=>Browsers.GetValueOrDefault(process,process);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window,uint kind);
-    // Menus, permission prompts and other windows above the browser. The
-    // enhanced picture is topmost and must not hide them. Graphics drivers keep
-    // an invisible window over the whole screen, so only count a window that
-    // the mouse would really hit. Returns its process name.
-    public string? Covered()
+    [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr window,out uint key,out byte alpha,out uint flags);
+    [DllImport("user32.dll")] static extern int GetWindowRgnBox(IntPtr window,out Rect box);
+    // A window above the browser that takes a part of the video. Share is the
+    // part of the video where the mouse would hit it. A window that draws
+    // nothing can still be hit, so this alone does not tell what the user sees.
+    // Own: a menu or dialog of the browser itself. Plain: an ordinary surface,
+    // which cannot be see-through.
+    internal sealed record Cover(IntPtr Window,bool TopMost,bool Own,bool Plain,double Share,int Hits);
+    static bool TopMost(IntPtr window)=>(GetWindowLong(window,-20)&8)!=0;
+    Cover? CoverFrom(IntPtr window)
     {
-        string? covered=null;
+        if(!IsWindowVisible(window) || IsIconic(window))return null;
+        int style=GetWindowLong(window,-20);
+        if((style&0x20)!=0)return null; // WS_EX_TRANSPARENT
+        GetWindowThreadProcessId(window,out int pid);
+        if(pid==Environment.ProcessId || !GetWindowRect(window,out var r))return null;
+        if(GetCloaked(window,14,out int cloaked,4)==0 && cloaked!=0)return null;
+        // The part DWM shows, without the invisible border for resizing.
+        var area=r.Value;
+        if(DwmGetWindowAttribute(window,9,out var shown,16)==0)area.Intersect(shown.Value);
+        area.Intersect(Video);
+        if(area.Width<24 || area.Height<16)return null;
+        int alpha=255;
+        if((style&0x80000)!=0 && GetLayeredWindowAttributes(window,out _,out byte a,out uint flags) && (flags&2)!=0)alpha=a;
+        if(alpha<8 || GetWindowRgnBox(window,out _)==1)return null; // Region without any area
+        int hits=0;
+        const int across=6,down=5;
+        for(int y=0;y<down;y++)for(int x=0;x<across;x++){
+            var point=new Point(area.X+(int)(area.Width*(x+.5)/across),area.Y+(int)(area.Height*(y+.5)/down));
+            if(GetAncestor(WindowFromPoint(point),2)==window)hits++;
+        }
+        // Nothing here stops the mouse, such as the overlay of a graphics driver.
+        if(hits==0)return null;
+        double share=hits/(double)(across*down)*area.Width*area.Height/((double)Video.Width*Video.Height);
+        GetWindowThreadProcessId(Handle,out int browser);
+        // WS_EX_NOREDIRECTIONBITMAP and WS_EX_LAYERED
+        return new(window,(style&8)!=0,pid==browser,(style&0x280000)==0,share,hits);
+    }
+    // For browser-status.json. No window titles.
+    internal static (string Name,string Text) Describe(Cover cover)
+    {
+        var window=cover.Window;
+        string name="window";
+        GetWindowThreadProcessId(window,out int pid);
+        try{using var process=Process.GetProcessById(pid);name=process.ProcessName;}
+        catch(Exception e) when(e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception){}
+        static string Text(Rectangle r)=>$"{r.X},{r.Y} {r.Width}x{r.Height}";
+        GetWindowRect(window,out var outer);
+        string shown=DwmGetWindowAttribute(window,9,out var frame,16)==0 && frame.Value!=outer.Value?" shown "+Text(frame.Value):"";
+        string cloaked=GetCloaked(window,14,out int state,4)==0?state.ToString():"unknown";
+        string alpha=GetLayeredWindowAttributes(window,out _,out byte a,out uint flags) && (flags&2)!=0?a.ToString():"none";
+        return(name,$"{name} ({ClassName(window)}, style {GetWindowLong(window,-16):x8} {GetWindowLong(window,-20):x8}, at {Text(outer.Value)}{shown}, "+
+            $"cloaked {cloaked}, alpha {alpha}, hits {cover.Hits}/30)");
+    }
+    // The lowest window that takes a part of the video, and where the picture is
+    // now: Above the browser, and Under every such window.
+    internal readonly record struct Order(Cover? Lowest,bool Above,bool Under);
+    internal Order Stack(IntPtr picture)
+    {
+        Cover? lowest=null;
+        bool above=false,under=true;
+        // From the top down.
         EnumWindows((window,_)=>{
             if(window==Handle)return false;
-            if(!IsWindowVisible(window) || IsIconic(window) || (GetWindowLong(window,-20)&0x20)!=0)return true;
-            GetWindowThreadProcessId(window,out int pid);
-            if(pid==Environment.ProcessId || !GetWindowRect(window,out var r))return true;
-            if(GetCloaked(window,14,out int cloaked,4)==0 && cloaked!=0)return true;
-            var overlap=Rectangle.Intersect(r.Value,Video);
-            if(overlap.Width<24 || overlap.Height<16)return true;
-            // Test points inside the overlap. Windows skips see-through pixels.
-            foreach(var (fx,fy) in new[]{(.5,.5),(.2,.2),(.8,.2),(.2,.8),(.8,.8)}){
-                var point=new Point(overlap.X+(int)(overlap.Width*fx),overlap.Y+(int)(overlap.Height*fy));
-                if(GetAncestor(WindowFromPoint(point),2)!=window)continue;
-                covered="window";
-                try{using var process=Process.GetProcessById(pid);covered=process.ProcessName;}
-                catch(Exception e) when(e is ArgumentException or InvalidOperationException){}
-                return false;
-            }
+            if(window==picture){above=true;return true;}
+            if(CoverFrom(window) is {} cover){lowest=cover;under=!above;}
             return true;
         },IntPtr.Zero);
-        return covered;
+        return new(lowest,above,above && under);
+    }
+    // Menus, prompts and other windows above the browser. For the automated check.
+    public string? Covered()=>Stack(IntPtr.Zero).Lowest is {} cover?Describe(cover).Name:null;
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
+    // Puts the picture between the browser and the windows above it, so each one
+    // covers exactly what it covers without the picture, and a window that draws
+    // nothing hides nothing. False when Windows does not allow that place.
+    // Settled is the cover the picture was last placed under. It stops a second
+    // try for each check when only the topmost flag came out different.
+    internal bool Layer(IntPtr picture,IntPtr handle,ref IntPtr settled,out Cover? cover)
+    {
+        const uint quiet=0x0213; // No move, no size, no activation, no owner change
+        var order=Stack(picture);
+        cover=order.Lowest;
+        bool wanted=cover?.TopMost ?? true;
+        if(order.Above && order.Under && (TopMost(picture)==wanted || cover?.Window==settled))return true;
+        // A topmost picture stays in front when the browser is clicked. The
+        // divider button goes directly above the picture.
+        foreach(var window in new[]{picture,handle}){
+            if(window==IntPtr.Zero)continue;
+            if(cover==null || wanted && !TopMost(window))SetWindowPos(window,new IntPtr(-1),0,0,0,0,quiet);
+            if(cover!=null)SetWindowPos(window,cover.Window,0,0,0,0,quiet);
+        }
+        order=Stack(picture);
+        cover=order.Lowest;
+        settled=cover?.Window ?? IntPtr.Zero;
+        return order.Above && order.Under;
     }
     static string ClassName(IntPtr h)
     {
