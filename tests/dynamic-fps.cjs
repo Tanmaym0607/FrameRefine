@@ -88,7 +88,9 @@ const e=Object.create(FrameRefineEngine.prototype);
 e.fgOnly=true;
 const rates=[];
 T=1e6;
-for(let i=0;i<60;i++){T+=33;e.pressure(1.2);if(rates.at(-1)!==e.allowed(5))rates.push(e.allowed(5));}
+// The start-up burst and single late frames do not count as an overload.
+{const e=Object.create(FrameRefineEngine.prototype);for(let i=0;i<40;i++){T+=33;e.pressure(3);}for(let i=0;i<200;i++){T+=33;e.pressure(i%8?.6:1.4);}assert.equal(e.allowed(5),5);}
+for(let i=0;i<140;i++){T+=33;e.pressure(1.2);if(rates.at(-1)!==e.allowed(5))rates.push(e.allowed(5));}
 assert.deepEqual(rates,[5,3,1]);
 for(let i=0;i<400;i++){T+=33;e.pressure(.3);}
 assert.ok(e.allowed(5)>1,'recovers when the GPU has room');

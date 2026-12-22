@@ -619,7 +619,7 @@
           const level=FrameRefineEngine.levelFor(settings.mode,s.limit);
           const rate=FrameRefineEngine.rateFor(settings,s.renderHz,s.interval);
           if(engine.pending>=2) {
-            s.miss++;engine.pressure?.(1);
+            s.miss++;engine.pressure?.(2);
           } else {
             const start=performance.now(),generation=s.generation;
             engine.process(v,{upscale:settings.upscale,ow:s.ow,oh:s.oh,plane:s.plane,level,effort:s.effort,interval:s.interval,fastSource:now<s.fastUntil,rate,dynamic:settings.frames===0,

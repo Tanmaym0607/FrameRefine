@@ -195,6 +195,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.resources=[];
     this.motion=null;
     this.groups=new Map();
+    this.settled=undefined;
+    this.relief=this.strain=this.raised=0;
+    this.patience=1500;
     this.resetHistory();
   }
 
@@ -505,19 +508,22 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   allowed(rate) {
     return this.relief>=3?1:this.relief===2?Math.min(rate,1+(rate-1)/2):rate;
   }
-  // Called after every real frame with the share of its interval the GPU
-  // needed, and by the players when a real frame could not be taken.
+  // Called after every real frame with the share of its interval that passed
+  // until the GPU was done, and by the players when a real frame was lost.
   pressure(share) {
     const now=performance.now();
     this.relief??=0;
-    this.strain=share>.9?(this.strain||0)+1:Math.max(0,(this.strain||0)-.15);
-    if(share>.5)this.calm=now;
-    if(this.strain>=4 && now-(this.changed||0)>400){
+    // Compiling shaders and filling caches is not a slow GPU.
+    this.settled??=now+1500;
+    if(now<this.settled)return;
+    this.strain=share>1?(this.strain||0)+1:Math.max(0,(this.strain||0)-.25);
+    if(share>.75)this.calm=now;
+    if(this.strain>=5 && now-(this.changed||0)>700){
       // Going back up failed. Wait longer before the next attempt.
-      if(this.raised && now-this.raised<8000)this.patience=Math.min(120000,(this.patience||5000)*2);
+      if(this.raised && now-this.raised<4000)this.patience=Math.min(24000,(this.patience||1500)*2);
       if(this.relief<3)this.relief+=this.fgOnly || this.relief?1:2;
       this.strain=0;this.changed=this.calm=now;this.raised=0;
-    }else if(this.relief>0 && now-Math.max(this.changed||0,this.calm||0)>(this.patience||5000)){
+    }else if(this.relief>0 && now-Math.max(this.changed||0,this.calm||0)>(this.patience||1500)){
       this.relief--;this.changed=this.raised=now;
     }
   }

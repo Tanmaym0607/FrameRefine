@@ -168,7 +168,7 @@
       last=timestamp;
       received++;
       // Keep a frame that arrives early. A paused video sends no other one.
-      if(engine.busy){skips++;engine.pressure?.(1);waiting=event.data;return;}
+      if(engine.busy){skips++;if(waiting)engine.pressure?.(2);waiting=event.data;return;}
       render(event.data);
     });
     function render({settings}){
