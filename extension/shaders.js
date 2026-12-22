@@ -549,7 +549,8 @@ globalThis.FrameRefineShaders = (() => {
         let q=at+tap(i)*px;
         let d=abs(block[i]-sampleAt(t,q).xyz);
         // Outside the picture nothing is known. Let the neighbours decide.
-        sum+=select(d.x+d.y+d.z,edge,!within(q));
+        let e=d.x+d.y+d.z;
+        sum+=select(e,min(e,edge),!within(q));
       }
       return sum/16.;
     }
@@ -712,7 +713,7 @@ globalThis.FrameRefineShaders = (() => {
   `+middle);
   // The motion of what is visible in each cell at the generated moment, tested
   // against both pictures. z is the share of the newer picture: 0 or 1 where
-  // the content exists in one picture only. w is the confidence.
+  // the content exists in one picture only. w is the remaining error.
   const fgMoment=small(['now','before','flowF','flowB','cut'],['dest'],`
     let t=u.phase;
     let px=1./vec2f(textureDimensions(now));
@@ -740,8 +741,7 @@ globalThis.FrameRefineShaders = (() => {
       let s=judge(uv,m,t,px);
       if(s.x<lowest){lowest=s.x;best=vec4f(m,s.y,s.z);}
     }
-    let sure=(1.-smoothstep(.05,.13,best.w))*(1.-read(cut,vec2i(0)).x);
-    textureStore(dest,p,vec4f(best.xyz,sure));
+    textureStore(dest,p,vec4f(best.xyz,best.w+read(cut,vec2i(0)).x));
   `,`
     // x: score, y: share of the newer picture, z: error that lowers confidence.
     fn judge(uv:vec2f,m:vec2f,t:f32,px:vec2f)->vec3f{
@@ -803,12 +803,13 @@ globalThis.FrameRefineShaders = (() => {
         // Two sharp pictures that disagree look worse mixed than either one.
         let gap=length(a-b);
         rgb=mix(a,b,mix(m.z,step(.5,m.z),smoothstep(.08,.3,gap)));
-        if(gap>.05 || m.w<.99){
+        let sure=1.-smoothstep(.05,.13,m.w);
+        if(gap>.12 || sure<.99){
           // Captions and logos stay where they are while the picture moves.
           let c=sampleAt(previous,uv).rgb;
           let d=sampleAt(current,uv).rgb;
-          let still=1.-smoothstep(.2,.5,length(c-d)/(gap+.02));
-          rgb=mix(select(d,c,u.phase<.5),rgb,m.w);
+          let still=sure*max(smoothstep(.01,.03,m.w),smoothstep(.02,.2,abs(m.z-u.phase)))*smoothstep(.12,.35,gap)*(1.-smoothstep(.2,.5,length(c-d)/(gap+.02)));
+          rgb=mix(select(d,c,u.phase<.5),rgb,sure);
           rgb=mix(rgb,mix(c,d,u.phase),still);
         }
       }
