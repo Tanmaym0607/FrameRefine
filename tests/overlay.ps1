@@ -25,8 +25,9 @@ New-Item -ItemType Directory -Force $Shots | Out-Null
 $root=Split-Path $App
 # Software WebGPU, only in this copy.
 $engine=Join-Path $root 'extension/engine.js'
-(Get-Content $engine -Raw).Replace('adapter.info?.isFallbackAdapter','false') | Set-Content $engine -NoNewline
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--enable-unsafe-webgpu --use-webgpu-adapter=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist'
+(Get-Content $engine -Raw).Replace('adapter.info?.isFallbackAdapter','false').Replace('navigator.gpu.requestAdapter()',
+  '(await navigator.gpu.requestAdapter({forceFallbackAdapter:true}) ?? await navigator.gpu.requestAdapter())') | Set-Content $engine -NoNewline
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--enable-unsafe-webgpu --use-webgpu-adapter=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist --use-angle=d3d11-warp --disable-gpu-sandbox'
 $env:FR_ISOLATED_TEST='1'
 $chrome="$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
 $page=([Uri](Resolve-Path "$PSScriptRoot/locate-page.html").Path).AbsoluteUri
@@ -58,6 +59,10 @@ function Check($name,$options,[switch]$Cover,[switch]$Settings,$expect){
   $graphics=[System.Drawing.Graphics]::FromImage($bitmap)
   $graphics.CopyFromScreen(0,0,0,0,$bitmap.Size)
   $bitmap.Save("$Shots/$Label-$name.png")
+  if($env:SHOTS_IN_LOG){
+    $stream=[IO.MemoryStream]::new();$bitmap.Save($stream,[System.Drawing.Imaging.ImageFormat]::Jpeg)
+    "SHOT $Label-$name $([Convert]::ToBase64String($stream.ToArray()))"
+  }
   $capture=if($status){($status | ConvertFrom-Json).capture}else{'no status'}
   $good=$capture -match $expect
   if(-not $good){$script:failed++}
