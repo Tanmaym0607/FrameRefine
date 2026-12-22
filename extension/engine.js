@@ -41,6 +41,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     return dynamic?limit:Math.min(settings.frames,limit);
   }
 
+  // Averages of whole slots, for a target that is not a multiple of the source.
   dynamicSteps(rate) {
     // Carry fractional slots forward. At 24 → 60 fps we alternate 2 and 3
     // total presentations instead of scheduling 3 on every input frame.
@@ -104,12 +105,22 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.sampler = d.createSampler({minFilter:'linear',magFilter:'linear'});
     const shaders = globalThis.FrameRefineShaders;
     const module = d.createShaderModule({code:shaders.present});
-    this.display = await d.createRenderPipelineAsync({
+    this.display = await d.createRenderPipelineAsync({label:'present',
       layout:'auto', vertex:{module,entryPoint:'vertex'},
       fragment:{module,entryPoint:'fragment',targets:[{format}]}
     });
     await Promise.all(['decode','playerDecode','restoreY','restoreX','compose','clean','reconstruct','motion','history','stabilize'].map(async name => {
       this.pipelines[name] = await this.compile(shaders[name],name);
+    }));
+    // Eight bits per color hold an SDR picture and take half the bandwidth.
+    this.compact=hdr?'rgba16float':'rgba8unorm';
+    const showModule=d.createShaderModule({label:'fgShow',code:shaders.fgShow});
+    this.mixer=await d.createRenderPipelineAsync({label:'fgShow',layout:'auto',vertex:{module:showModule,entryPoint:'vertex'},
+      fragment:{module:showModule,entryPoint:'fragment',targets:[{format}]}});
+    await Promise.all(Object.entries({...shaders.frameGen,fgFinish:shaders.fgFinish(this.compact),
+      keep:shaders.decode.replace('rgba16float',this.compact),
+      playerKeep:shaders.playerDecode.replace('rgba16float',this.compact)}).map(async([name,code])=>{
+      this.pipelines[name]=await this.compile(code,name);
     }));
     await Promise.all(Object.entries(shaders.ensemble).map(async ([name,code])=>{
       this.pipelines[name]=await this.compile(code,name);
@@ -157,18 +168,20 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     });
   }
 
-  texture(width,height) {
+  texture(width,height,format='rgba16float') {
     const texture = this.device.createTexture({
-      size:[width,height],format:'rgba16float',
+      size:[width,height],format,
       usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING|(this.inspect?GPUTextureUsage.COPY_SRC:0)
     });
     this.resources.push(texture);
-    return {width,height,texture,view:texture.createView()};
+    return {width,height,texture,view:texture.createView(),id:this.ids=(this.ids||0)+1};
   }
 
   release() {
     for (const t of this.resources) t.destroy();
     this.resources=[];
+    this.motion=null;
+    this.groups=new Map();
     this.resetHistory();
   }
 
@@ -176,9 +189,10 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.slotRemainder=0;
     this.history=false;
     this.priorMotion=false;
+    this.primed=this.mixing=this.due=false;
     this.lastGenerated=-Infinity;
     this.start=0;
-    this.next=0;
+    this.shown=1;
   }
 
   destroy() {
@@ -194,10 +208,18 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     if (this.allocation===key) return;
     this.release();
     this.allocation=key;
-    if(!this.fgOnly){
-      this.raw=this.texture(w,h);
-      this.base=this.texture(w,h);
+    this.passes=[];
+    if(this.fgOnly){
+      // Two copies of the picture. Nothing larger than the source is stored.
+      const size=w<=ow && h<=oh?[w,h]:[ow,oh];
+      this.old=this.texture(...size,this.compact);
+      this.current=this.texture(...size,this.compact);
+      this.full=this.restore=this.raw=null;
+      this.views=1;this.cascade=false;
+      return;
     }
+    this.raw=this.texture(w,h);
+    this.base=this.texture(w,h);
     this.full=full?this.texture(...full):null;
     this.fresh=this.texture(ow,oh);
     this.restore=restore?this.planRestore(restore,...full):null;
@@ -210,8 +232,6 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.flow=this.texture(Math.ceil(ow/block),Math.ceil(oh/block));
     this.inverse=this.texture(this.flow.width,this.flow.height);
     this.priorFlow=this.texture(this.flow.width,this.flow.height);
-    this.passes=[];
-    if(this.fgOnly)return;
     const pool=[];
     this.prediction=this.planNetwork(this.base,model,pool);
     if(!model && trial){
@@ -358,6 +378,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const full=restore || compare && !this.fgOnly && opts.captured?.[0]>w?opts.captured:null;
     this.allocate(w,h,ow,oh,model,views,cascade,aggressive,!!opts.trial && !this.fgOnly,full,restore);
     const [width,height]=opts.plane||[ow,oh];
+    const resized=this.canvas.width!==width || this.canvas.height!==height;
     if (this.canvas.width!==width) this.canvas.width=width;
     if (this.canvas.height!==height) this.canvas.height=height;
     const d=this.device;
@@ -365,21 +386,22 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const temporal=level===0?0:level===1?.19:aggressive?.26:stable?.46:.24;
     const sharpness=level===0?.26:level===1?.32:aggressive?(model?.57:.72):stable?.24:.64;
     const cleanup=(h<=360?.65:h<=720?.4:.23)*(level===0?.7:aggressive?.38:level===2&&!stable?.81:1);
-    const generation=rate>1.02 && this.history;
+    // The first frame only fills the motion pictures.
+    const wants=this.allowed(rate)>1.05;
+    const generation=wants && this.primed && this.motion?.key===width+'x'+height;
     this.values.set([ow,oh,+this.history,sharpness,cleanup,temporal,+this.hdr,
       generation?0:1,compare?(opts.split??50)/100:0,+(!!model || this.refined),+(level>=2),+this.priorMotion,opts.white || 1,+aggressive,+cascade,
       +(width!==ow || height!==oh)]);
     d.queue.writeBuffer(this.uniform,0,this.values);
     const enc=d.createCommandEncoder();
     if(this.fgOnly){
-      // Decode directly into the presentation grid. Only motion vectors and
-      // intermediate frames are computed, with no reconstruction or history blend.
+      // Keep the source pixels. No reconstruction or history blend.
       this.values.fill(0,3,6);
       this.values[8]=this.values[10]=0;
       d.queue.writeBuffer(this.uniform,0,this.values);
       [this.old,this.current]=[this.current,this.old];
-      this.run(enc,opts.player?'playerDecode':'decode',[external],this.current);
-      if(generation)this.run(enc,'motion',[this.current,this.old],this.flow);
+      this.run(enc,opts.player?'playerKeep':'keep',[external],this.current);
+      if(wants)this.measure(enc,this.current,width,height);
     }else{
       if(this.restore)this.recover(enc,external);
       else this.run(enc,opts.player?'playerDecode':'decode',[external],this.raw);
@@ -389,7 +411,16 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.run(enc,'reconstruct',[this.base,this.prediction,this.highPass],this.restore?.inner||this.fresh);
     if(this.restore)this.pass(enc,'compose',[this.restore.inner.view,this.full.view,this.raw.view,this.restore.box,this.restore.exact],this.fresh);
     [this.older,this.old,this.current]=[this.old,this.current,this.older];
-    if (this.history && (generation || temporal>0)) {
+    if(wants)this.measure(enc,this.fresh,width,height);
+    if(generation && temporal>0){
+      // Steady the picture with the vectors measured for the generated frames.
+      const {flow,prior,inverse}=this.motion;
+      this.values[11]=+this.priorSmall;
+      d.queue.writeBuffer(this.uniform,0,this.values);
+      if(level>=2)this.run(enc,'history',[this.fresh,this.old,this.older,flow,inverse,prior],this.current);
+      else this.run(enc,'stabilize',[this.fresh,this.old,flow],this.current);
+      this.priorMotion=false;
+    }else if (this.history && temporal>0) {
       [this.priorFlow,this.flow]=[this.flow,this.priorFlow];
       this.run(enc,'motion',[this.fresh,this.old],this.flow);
       if(level>=2){
@@ -402,16 +433,17 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       [this.current,this.fresh]=[this.fresh,this.current];
     }
     }
-    this.draw(enc);
+    if(wants)this.finish(enc);
+    this.priorSmall=generation;
+    this.mixing=generation;
     this.history=true;
-    this.start=generation?performance.now():0;
-    this.interval=interval;
-    // Fractional multipliers also occur with fixed FG near the refresh cap.
-    this.steps=generation?this.dynamicSteps(rate):1;
-    this.next=1;
+    this.primed=wants;
+    // Generated frames follow the display. Leave the drawing to the next
+    // refresh, unless it is the only chance to show this picture.
+    if(!this.schedule(generation?this.allowed(rate):1,interval) || resized){this.shown=generation?0:1;this.due=false;this.submitted=(this.submitted||0)+1;this.draw(enc);}
+    else this.submit(enc);
     this.model=model;
     this.modelStatus=this.networks[desired]?.status;
-    this.submitted=(this.submitted||0)+1;
   }
 
   // Move the comparison line on the picture already on the GPU.
@@ -422,24 +454,179 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     if(!this.syntheticBusy)this.draw(this.device.createCommandEncoder(),true);
   }
 
+  // ---- Frame generation -----------------------------------------------------
   get generating() {return performance.now()-this.lastGenerated<450;}
+
+  // Real frames always win. When the GPU falls behind, first measure motion
+  // on a coarser grid, then generate half as many frames, then none.
+  allowed(rate) {
+    return this.relief>=3?1:this.relief===2?Math.min(rate,1+(rate-1)/2):rate;
+  }
+  // Called after every real frame with the share of its interval the GPU
+  // needed, and by the players when a real frame could not be taken.
+  pressure(share) {
+    const now=performance.now();
+    this.relief??=0;
+    this.strain=share>.9?(this.strain||0)+1:Math.max(0,(this.strain||0)-.15);
+    if(share>.5)this.calm=now;
+    if(this.strain>=4 && now-(this.changed||0)>400){
+      // Going back up failed. Wait longer before the next attempt.
+      if(this.raised && now-this.raised<8000)this.patience=Math.min(120000,(this.patience||5000)*2);
+      if(this.relief<3)this.relief++;
+      this.strain=0;this.changed=this.calm=now;this.raised=0;
+    }else if(this.relief>0 && now-Math.max(this.changed||0,this.calm||0)>(this.patience||5000)){
+      this.relief--;this.changed=this.raised=now;
+    }
+  }
+
+  releaseMotion() {
+    if(!this.motion)return;
+    const own=this.motion.textures;
+    own.forEach(t=>t.destroy());
+    this.resources=this.resources.filter(t=>!own.includes(t));
+    this.groups.clear();
+  }
+  planMotion(width,height) {
+    const first=this.resources.length;
+    const {width:w,height:h}=this.fgOnly?this.current:this.fresh;
+    const ratio=Math.max(1,Math.round(Math.sqrt(w*h/230400)));
+    const plan=this.motion={key:width+'x'+height,levels:[]};
+    let size=[Math.ceil(w/ratio),Math.ceil(h/ratio)];
+    for(;;){
+      const grid=size.map(n=>Math.ceil(n/4));
+      plan.levels.push({now:this.texture(...size),before:this.texture(...size),
+        forward:this.texture(...grid),back:this.texture(...grid)});
+      if(Math.max(...size)<=48)break;
+      size=size.map(n=>Math.ceil(n/2));
+    }
+    const grid=plan.levels[0].forward;
+    for(const name of ['flow','prior','inverse','moment'])plan[name]=this.texture(grid.width,grid.height);
+    plan.cut=this.texture(1,1);
+    // Without contrast or fitting to add, the frame itself is what is shown.
+    if(!this.fgOnly){
+      plan.ready=this.texture(width,height,this.compact);
+      plan.readyOld=this.texture(width,height,this.compact);
+    }
+    plan.textures=this.resources.slice(first);
+  }
+
+  // Bindings repeat every other frame. Creating them each time is not free.
+  group(name,pipeline,textures) {
+    const key=name+textures.map(t=>'/'+t.id).join('');
+    let group=this.groups.get(key);
+    if(!group){
+      const entries=[{buffer:this.uniform},this.sampler,...textures.map(t=>t.view)].map((resource,binding)=>({binding,resource}));
+      this.groups.set(key,group=this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries}));
+    }
+    return group;
+  }
+  step(pass,name,inputs,outputs) {
+    const pipeline=this.pipelines[name];
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0,this.group(name,pipeline,[...inputs,...outputs]));
+    const {width,height}=outputs[0];
+    pass.dispatchWorkgroups(Math.ceil(width/8),Math.ceil(height/8));
+  }
+
+  // Motion between the previous and this real frame, in both directions.
+  measure(encoder,picture,width,height) {
+    if(this.motion?.key!==width+'x'+height){this.releaseMotion();this.planMotion(width,height);this.primed=false;}
+    const plan=this.motion,{levels}=plan;
+    const pass=encoder.beginComputePass();
+    for(const [i,level] of levels.entries()){
+      [level.now,level.before]=[level.before,level.now];
+      this.step(pass,i?'fgHalf':'fgSmall',[i?levels[i-1].now:picture],[level.now]);
+    }
+    if(this.primed){
+      [plan.flow,plan.prior]=[plan.prior,plan.flow];
+      const finest=this.relief>=1?1:0;
+      let coarse;
+      for(let i=levels.length-1;i>=finest;i--){
+        const {now,before,forward,back}=levels[i];
+        this.step(pass,coarse?i?'fgMid':'fgLast':'fgTop',coarse?[now,before,coarse.forward,coarse.back]:[now,before],[forward,back]);
+        coarse=levels[i];
+      }
+      const middle=levels[Math.max(finest,levels.length-3)];
+      this.step(pass,'fgCut',[middle.forward,middle.now,middle.before],[plan.cut]);
+      this.step(pass,'fgTidy',[coarse.forward,coarse.back,plan.cut],[plan.flow,plan.inverse]);
+    }
+    pass.end();
+  }
+  finish(encoder) {
+    if(this.fgOnly)return;
+    const plan=this.motion;
+    [plan.ready,plan.readyOld]=[plan.readyOld,plan.ready];
+    const pass=encoder.beginComputePass();
+    this.step(pass,'fgFinish',[this.current],[plan.ready]);
+    pass.end();
+  }
+
+  // Returns whether interpolate() will show this frame. The clock follows the
+  // average arrival, so that a late frame does not make the motion uneven.
+  schedule(rate,interval) {
+    const now=performance.now();
+    const missed=this.due;
+    if(rate<=1.05){
+      this.start=0;this.interval=interval;
+      return false;
+    }
+    const expected=this.start+(this.interval||interval);
+    const off=now-expected;
+    this.start=this.start && Math.abs(off)<.6*interval?expected+.12*off:now;
+    this.interval=interval;
+    this.rate=rate;
+    this.whole=Math.abs(rate-Math.round(rate))<.001;
+    // The newest picture of the last pair opens this one.
+    this.shown=this.shown===1?0:-1;
+    this.due=true;
+    return !missed;
+  }
+
   interpolate(time) {
-    // Queue one interpolation behind the source in the same ordered WebGPU
-    // queue. Waiting for the full upscaler fence misses the 2x slot at 60 Hz.
-    if (!this.start || this.syntheticBusy || this.closed) return;
+    const tick=time-(this.lastTick??time);
+    this.lastTick=time;
+    // The usual gap between refreshes, not the odd long one.
+    if(tick>2 && tick<45)this.tick=this.tick?Math.min(this.tick*1.02,.9*this.tick+.1*tick):tick;
+    if(!this.start || this.closed || this.syntheticBusy)return;
+    const slot=this.interval/this.rate,half=.5*(this.tick||0);
     const progress=(time-this.start)/this.interval;
-    // Leave the last part of each interval free for the incoming real frame.
-    if(progress>=1 || this.next>=this.steps || (1-progress)*this.interval<1)return;
-    // Select the nearest phase for this display tick. Skip expired phases.
-    const index=Math.min(this.steps-1,Math.max(0,Math.round(progress*this.steps)));
-    if (index<this.next || index>=this.steps) return;
-    this.next=index+1;
-    this.values[7]=index/this.steps;
+    let phase;
+    if(this.whole){
+      phase=Math.min(1,Math.max(0,Math.floor(progress*this.rate+half/slot))/this.rate);
+      if(phase===1)return;
+    }else{
+      if(slot>this.tick*1.1){
+        if(time<this.nextSlot-half && time>this.nextSlot-2*slot)return;
+        this.nextSlot=Math.max((this.nextSlot||0)+slot,time+slot-half);
+      }
+      // Close to a real frame, show the real frame.
+      phase=Math.min(1,Math.max(0,progress));
+      if(phase<.25/this.rate)phase=0;
+      else if(phase>1-.25/this.rate)phase=1;
+    }
+    if(phase<=this.shown)return;
+    this.show(phase);
+    if(phase>0 && phase<1){
+      this.extra=(this.extra||0)+1;
+      this.lastGenerated=performance.now();
+    }
+  }
+
+  show(phase) {
+    this.shown=phase;
+    this.due=false;
+    this.values[7]=phase;
     this.device.queue.writeBuffer(this.uniform,0,this.values);
-    this.draw(this.device.createCommandEncoder(),true);
-    this.submitted++;
-    this.lastGenerated=performance.now();
-    this.extra=(this.extra||0)+1;
+    const encoder=this.device.createCommandEncoder();
+    if(phase>0 && phase<1){
+      const {levels,flow,inverse,cut,moment}=this.motion;
+      const {now,before}=levels[Math.min(1,levels.length-1)];
+      const pass=encoder.beginComputePass();
+      this.step(pass,'fgMoment',[now,before,flow,inverse,cut],[moment]);
+      pass.end();
+    }
+    this.draw(encoder,true);
+    this.submitted=(this.submitted||0)+1;
   }
 
   draw(encoder,synthetic=false) {
@@ -447,22 +634,32 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       view:this.context.getCurrentTexture().createView(),loadOp:'clear',
       clearValue:[0,0,0,1],storeOp:'store'
     }]});
-    this.bind(pass,this.display,[this.current,this.old,this.flow,this.fgOnly?this.current:this.full||this.raw]);
+    const mixed=this.mixing,raw=this.full||this.raw||this.current;
+    const [pipeline,...textures]=mixed || this.fgOnly?
+      [this.mixer,this.motion?.ready||this.current,this.motion?.readyOld||this.old,mixed?this.motion.moment:this.old,raw]:
+      [this.display,this.current,raw];
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0,this.group(pipeline.label,pipeline,textures));
     pass.draw(3);
     pass.end();
+    this.submit(encoder,synthetic);
+  }
+  submit(encoder,synthetic=false) {
     this.device.queue.submit([encoder.finish()]);
-    // Let an incoming real frame queue behind one intermediate draw. Never
+    const start=performance.now(),interval=this.interval;
+    // Let an incoming real frame queue behind two cheap draws at most. Never
     // drop a source frame just because an interpolation is still finishing.
     if(synthetic){
-      this.syntheticBusy=true;
-      this.device.queue.onSubmittedWorkDone().then(()=>{
-        this.syntheticBusy=false;
-
-      });
+      this.flying=(this.flying||0)+1;
+      this.syntheticBusy=this.flying>1;
+      this.device.queue.onSubmittedWorkDone().then(()=>{this.syntheticBusy=--this.flying>1;});
     }else{
       this.busy=true;
       this.pending=(this.pending||0)+1;
-      this.device.queue.onSubmittedWorkDone().then(()=>{this.busy=--this.pending>0;});
+      this.device.queue.onSubmittedWorkDone().then(()=>{
+        this.busy=--this.pending>0;
+        if(this.primed || this.relief)this.pressure((performance.now()-start)/interval);
+      });
     }
   }
 };
