@@ -27,8 +27,14 @@ sealed class BrowserVideo : IDisposable
     static readonly Guid ItemId=new("79C3F95B-31F7-4EC2-A464-632EF5D30760");
     static readonly Guid TextureId=new("6F15AAF2-D208-4E89-9AB4-489535D34F9C");
 
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out Rectangle rect);
+    // Raw corners, only to notice a change.
+    internal static Rectangle Corners(IntPtr window)=>GetWindowRect(window,out var r)?r:default;
+
     readonly object gate=new();
     readonly PlayerTarget window;
+    readonly Rectangle corners;
+    readonly bool screen;
     readonly ID3D11Device device;
     readonly ID3D11DeviceContext context;
     readonly IDirect3DDevice runtimeDevice;
@@ -38,16 +44,24 @@ sealed class BrowserVideo : IDisposable
     readonly VideoLocator locator=new();
     readonly Point origin;
     readonly Timer timer;
-    Rectangle? found;
+    sealed record Found(Rectangle Area);
+    volatile Found? found;
+    volatile bool hurry;
     bool closed,fresh;
     public volatile bool Playing;
     public int Checks {get;private set;}
     public string? Failure {get;private set;}
 
-    public BrowserVideo(PlayerTarget target,DriverType driver=DriverType.Hardware)
+    public string Reason=>locator.Reason;
+
+    public BrowserVideo(PlayerTarget target,DriverType driver=DriverType.Hardware,VideoMemory? memory=null)
     {
         if(Bridge.Isolated)driver=DriverType.Warp;
         window=target;
+        corners=Corners(target.Handle);
+        // Fullscreen: the page is the whole monitor.
+        screen=target.Video.Contains(System.Windows.Forms.Screen.FromHandle(target.Handle).Bounds);
+        locator.Memory=memory;
         var interop=GraphicsCaptureItem.As<CaptureInterop>();
         var pointer=interop.CreateForWindow(target.Handle,ItemId);
         GraphicsCaptureItem item;
@@ -73,7 +87,7 @@ sealed class BrowserVideo : IDisposable
             HideBorder(session);
             pool.FrameArrived+=Arrived;
             session.StartCapture();
-            timer=new Timer(Check,null,120,120);
+            timer=new Timer(Check,null,60,memory?.Fresh==true?80:120);
         }catch{Dispose();throw;}
     }
 
@@ -93,17 +107,18 @@ sealed class BrowserVideo : IDisposable
         }catch(Exception e){Players.Trace("Capture outline "+e.Message);}
     }
 
-    public void Hurry(){lock(gate)locator.Hurry();}
+    public void Hurry()=>hurry=true;
+    // The window is changing, so its picture no longer fits this page.
+    bool Moved=>Corners(window.Handle)!=corners;
     public bool Matches(PlayerTarget target)=>Failure==null && target.Handle==window.Handle && target.Frame==window.Frame &&
-        target.Video==window.Video && target.Hdr==window.Hdr;
+        target.Video==window.Video && target.Hdr==window.Hdr && !Moved;
 
     public PlayerTarget? Current {
         get {
-            lock(gate){
-                if(found is not {} r)return null;
-                r.Offset(window.Video.Location);
-                return window with{Video=r};
-            }
+            if(found is not {} f)return null;
+            var r=f.Area;
+            r.Offset(window.Video.Location);
+            return window with{Video=r};
         }
     }
 
@@ -131,12 +146,15 @@ sealed class BrowserVideo : IDisposable
         if(!Monitor.TryEnter(gate))return;
         try {
             if(closed || Failure!=null)return;
-            Checks++;
+            if(Moved){found=null;return;}
+            if(hurry){hurry=false;locator.Hurry();}
+            // Look more often just after the window changed.
+            if(++Checks==30)timer.Change(120,120);
             // The compositor sends nothing for a still window. The last picture
             // is still in the texture and counts as an unchanged check.
             if(Checks==1 && !fresh)return;
             var mapped=context.Map(staging,0,MapMode.Read,Vortice.Direct3D11.MapFlags.None);
-            try {found=locator.Update(mapped.DataPointer,(int)mapped.RowPitch,window.Video.Width,window.Video.Height,Playing);}
+            try {found=locator.Update(mapped.DataPointer,(int)mapped.RowPitch,window.Video.Width,window.Video.Height,Playing,screen) is {} r?new(r):null;}
             finally {context.Unmap(staging,0);}
             fresh=false;
         }catch(Exception e){Failure=e.Message;}

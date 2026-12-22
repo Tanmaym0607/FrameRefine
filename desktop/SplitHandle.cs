@@ -12,6 +12,9 @@ sealed class SplitHandle : Form
     readonly Coordinator owner;
     Rectangle video;
     bool dragging;
+    double at;
+    // The position under the mouse, before it is saved.
+    public double? Dragged=>dragging?at:null;
     public SplitHandle(Coordinator coordinator)
     {
         owner=coordinator;
@@ -79,15 +82,16 @@ sealed class SplitHandle : Form
     protected override void OnMouseDown(MouseEventArgs e)
     {
         if(e.Button!=MouseButtons.Left)return;
+        at=owner.SplitAt;
         dragging=Capture=true;
     }
     protected override void OnMouseMove(MouseEventArgs e)
     {
         if(!dragging || video.Width<1)return;
         // Move the line on the picture at once. Settings are saved on release.
-        double split=At();
-        Place(split);
-        owner.DragSplit(split,false);
+        at=At();
+        Place(at);
+        owner.DragSplit(at,false);
     }
     double At()=>Math.Clamp(100.0*(MousePosition.X-video.Left)/video.Width,1,99);
     protected override void OnMouseUp(MouseEventArgs e)
@@ -95,6 +99,12 @@ sealed class SplitHandle : Form
         if(!dragging)return;
         dragging=Capture=false;
         owner.DragSplit(At(),true);
+    }
+    // The picture can move away during a drag. Keep the chosen position.
+    protected override void Dispose(bool disposing)
+    {
+        if(disposing && dragging){dragging=false;owner.DragSplit(at,true);}
+        base.Dispose(disposing);
     }
     protected override void OnMouseCaptureChanged(EventArgs e){if(!Capture)dragging=false;base.OnMouseCaptureChanged(e);}
     protected override void WndProc(ref System.Windows.Forms.Message m)
