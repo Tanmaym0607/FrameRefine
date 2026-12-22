@@ -158,7 +158,7 @@ globalThis.FrameRefineShaders = (() => {
   // 2x2 pixels, because neighbours need mostly the same inputs. A 1x1 layer runs
   // directly on the values its shader has just computed. WebGPU guarantees
   // four storage textures per shader, which is exactly the widest layer.
-  function stages(model,half=false) {
+  function stages(model,f16=false) {
     const latest={LUMA:-1},stages=[];
     const layers=model.map((layer,id)=>{
       const from=layer.inputs.map(name=>latest[name]);
@@ -183,8 +183,7 @@ globalThis.FrameRefineShaders = (() => {
       if(sibling || pointwise)stage.push(layer);
       else stages.push([layer]);
     }
-    const type=half?'f16':'f32';
-    const make=(inputs,outputs,body,sampler)=>`${half?'enable f16;':''}
+    const make=(type,inputs,outputs,body,sampler)=>`${type==='f16'?'enable f16;':''}
       alias V=vec4<${type}>;
       alias M=mat4x4<${type}>;
       ${inputs.map((_,i)=>`@group(0) @binding(${i}) var t${i}: texture_2d<f32>;`).join('\n')}
@@ -201,6 +200,10 @@ globalThis.FrameRefineShaders = (() => {
     const V=w=>w.replace(/^vec4f/,'V').replace(/^mat4x4f/,'M');
     const read=(map,x,y)=>`V(textureLoad(t${map},clamp(p+vec2i(${x},${y}),vec2i(0),end),0))`;
     return stages.map((stage,index)=>{
+      // The ends of the network carry the picture itself. Rounding there shows
+      // as single steps in flat areas, so they always use full precision.
+      const half=f16 && index>0 && index<stages.length-1;
+      const type=half?'f16':'f32';
       const own=new Set(stage.map(l=>l.id));
       const outputs=stage.filter(l=>l.id===layers.length-1 ||
         stages.slice(index+1).some(s=>s.some(m=>m.from.includes(l.id)))).map(l=>l.id);
@@ -247,7 +250,7 @@ globalThis.FrameRefineShaders = (() => {
             for(const l of first)code+=start(l,at)+`r${l.id+at}+=${l.terms.map(t=>V(t.weight)+'*'+value(t.x+x,t.y+y)).join('+\n')};\n`+(l.tail?activate(l,at):'');
             code+=finish(at,x,y);
           }
-          views[view]={code:make(inputs,outputs,code,!packed),gather:!packed};
+          views[view]={code:make(type,inputs,outputs,code,!packed),gather:!packed};
         }
         return {...info,views};
       }
@@ -296,7 +299,7 @@ globalThis.FrameRefineShaders = (() => {
         for(const l of first)if(l.tail)code+=activate(l,at);
         code+=finish(at,x,y);
       }
-      return {...info,views:{'':{code:make(inputs,outputs,code)}}};
+      return {...info,views:{'':{code:make(type,inputs,outputs,code)}}};
     });
   }
   // Mirrored views read a flipped input. Undo BOTH the pixel
@@ -1009,27 +1012,29 @@ globalThis.FrameRefineShaders = (() => {
       if(u.compare>0. && abs(uv.x-u.compare)<footprint.x){rgb=vec3f(.42,.96,.84);}
       return screenColor(rgb);
     }`;
-  // Torch stores [out,in,y,x] then bias. Each pass emits four packed
-  // channels. Only numeric constants enter the shader from the local file.
+  // Torch stores [out,in,y,x] then bias. Each output texture holds
+  // four packed channels. Only numeric constants enter the shader from the local file.
   function residual(weights){
     const shaders=[];
     let start=0;
     for(const [channels,outputs] of [[5,8],[8,8],[8,4]]){
-      const bias=start+channels*outputs*9;
-      for(let first=0;first<outputs;first+=4){
-        const vector=index=>'vec4f('+[0,1,2,3].map(n=>weights[index(first+n)].toExponential(8)).join(',')+')';
-        let code='var res='+vector(o=>bias+o)+';';
-        for(let k=0;k<9;k++){
-          const pos='p+vec2i('+(k%3-1)+','+(Math.floor(k/3)-1)+')';
-          code+='let a'+k+'=read0('+pos+');let b'+k+'=read1('+pos+');';
-          for(let i=0;i<channels;i++){
-            const sample=channels===5?(i?'b'+k+'['+(i-1)+']':'a'+k+'.x'):(i<4?'a':'b')+k+'['+(i%4)+']';
-            code+='res+='+sample+'*'+vector(o=>start+(o*channels+i)*9+k)+';';
-          }
+      const bias=start+channels*outputs*9, last=outputs===4;
+      const vector=index=>'vec4f('+[0,1,2,3].map(n=>weights[index(n)].toExponential(8)).join(',')+')';
+      // Both halves of a layer read the same pixels. Compute them together.
+      const parts=last?[0]:[0,4];
+      let code=parts.map(first=>`var r${first}=${vector(n=>bias+first+n)};`).join('');
+      for(let k=0;k<9;k++){
+        const pos='p+vec2i('+(k%3-1)+','+(Math.floor(k/3)-1)+')';
+        code+='let a'+k+'=read0('+pos+');let b'+k+'=read1('+pos+');';
+        for(let i=0;i<channels;i++){
+          const sample=channels===5?(i?'b'+k+'['+(i-1)+']':'a'+k+'.x'):(i<4?'a':'b')+k+'['+(i%4)+']';
+          for(const first of parts)code+=`r${first}+=${sample}*${vector(n=>start+((first+n)*channels+i)*9+k)};`;
         }
-        code+=outputs===4?'res=read2(p)+clamp(res,vec4f(-.08),vec4f(.08));':'res=max(res,vec4f(0.));';
-        shaders.push(network({inputs:Array(outputs===4?3:2).fill(0),code}));
       }
+      code+=last?'let res=read2(p)+clamp(r0,vec4f(-.08),vec4f(.08));':
+        'let res=max(r0,vec4f(0.));textureStore(second,p,max(r4,vec4f(0.)));';
+      shaders.push(network({inputs:Array(last?3:2).fill(0),code})+
+        (last?'':'\n@group(0) @binding(3) var second: texture_storage_2d<rgba16float,write>;'));
       start=bias+outputs;
     }
     return shaders;
