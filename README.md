@@ -26,9 +26,11 @@ With **Update automatically** on, FrameRefine asks GitHub every 30 minutes wheth
 
 An update replaces the program's own files. Other files and folders in the install folder stay. The replaced files are kept in `%LOCALAPPDATA%\FrameRefine\updates\previous`, and `update.log` next to it records each update. If anything fails, the old files go back. The installer is not signed, so an update is as trustworthy as the GitHub account that publishes it.
 
-## Experimental image transformer
+## Architecture: CNN or Transformer
 
-The **Experimental** tab upscales still images with a new transformer model. **Architecture** switches between Transformer and CNN, **Model** between Efficient, Balanced, Max Quality and Aggressive. The CNN choice runs the presets of the Image processing tab for comparison. Aggressive rebuilds missing detail as a plausible guess, so faces and small text can come out wrong. FrameRefine ships without trained transformers. A model appears once its file is in `%LOCALAPPDATA%\FrameRefine\transformer`. See [the design](docs/transformer.md).
+**Playback** and **Image processing** have two menus side by side. **Architecture** switches between the built-in CNN and the transformer. **Model** picks Efficient, Balanced, Max Quality or Aggressive.
+
+The app contains no transformer weights. They are trained on the user's own PC and read from `%LOCALAPPDATA%\FrameRefine\transformer`. In a video, the transformer runs only when that model is trained and fast enough for the size and frame rate. Otherwise the CNN keeps running, and the Scaling card says why. Videos enhanced by the browser extension always use the CNN. The design is in `docs/transformer.md`.
 
 ## Playback controls
 

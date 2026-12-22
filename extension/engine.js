@@ -28,6 +28,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
 
   get modelName() {
     if(this.fgOnly)return 'Original picture';
+    if(this.transforming)return 'Transformer '+this.transforming.title;
     if(!this.model)return this.modelStatus==='compiling'?'Loading AI':this.refined?'Spatial + residual':'Spatial';
     return 'FSRCNNX '+this.model+(this.refined?' + residual':'')+(this.views>1?' · '+this.views+' views'+(this.cascade?' + 4×':''):'');
   }
@@ -57,7 +58,11 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     if (!adapter || adapter.info?.isFallbackAdapter) throw Error('Hardware WebGPU unavailable');
     // Half precision needs half the registers, and twice the speed on AMD.
     const half=['shader-f16'].filter(name=>adapter.features?.has(name));
-    const device = await adapter.requestDevice({requiredFeatures:half});
+    // The transformer keeps every pixel's features in a few large buffers.
+    const requiredLimits={};
+    for(const name of ['maxStorageBufferBindingSize','maxBufferSize'])
+      if(adapter.limits?.[name])requiredLimits[name]=Math.min(adapter.limits[name],2**30);
+    const device = await adapter.requestDevice({requiredFeatures:half,requiredLimits});
     const engine = new this(device, fault);
     engine.adapter = adapter.info?.vendor || 'GPU';
     try {
@@ -181,6 +186,97 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     });
   }
 
+  // ---- Transformer ----------------------------------------------------------
+  // Takes the place of the CNN's prediction when it is chosen, trained and fast
+  // enough for this video. Until then, and otherwise, the CNN keeps running.
+  // choice: {id, title, model} or null.
+  useTransformer(choice) {
+    if(this.choice?.id===choice?.id)return;
+    this.choice=choice;
+    this.dropTransformer();
+    this.trials={};
+  }
+  dropTransformer(note='') {
+    this.transformer?.net?.destroy();
+    this.transformer=null;
+    this.transformerNote=note;
+  }
+  // The transformer for this picture, or null.
+  transformerFor(w,h,interval,rate) {
+    const {choice}=this;
+    if(!choice)return null;
+    // A generated frame waits while a real one is being made.
+    const budget=.7*interval/(rate>1.05?1.6:1);
+    const key=w+'x'+h;
+    if(this.transformer?.key!==key){
+      this.dropTransformer(this.trials[key]||'');
+      if(!this.trials[key])this.tryTransformer(choice,key,w,h);
+      return null;
+    }
+    const t=this.transformer;
+    if(t.ms===undefined)return null;
+    // The rate settles after a moment. Leave some room before changing again.
+    t.fits=t.ms<budget*(t.fits?1.25:1);
+    if(t.fits){this.transformerNote='';return t;}
+    this.transformerNote=this.tooSlow(t.ms,budget);
+    // Hopeless. Give the memory back.
+    if(t.ms>3*budget){this.trials[key]=this.transformerNote;this.dropTransformer(this.transformerNote);}
+    return null;
+  }
+  // It fitted in the test but not next to everything else.
+  refuseTransformer(ms,interval) {
+    const {key}=this.transformer||{};
+    if(!key)return;
+    this.trials[key]=this.tooSlow(ms,.7*interval);
+    this.dropTransformer(this.trials[key]);
+  }
+  tooSlow(ms,budget) {
+    return 'The '+this.choice.title+' transformer needs about '+Math.round(ms)+' ms per frame here. This video leaves '+Math.max(1,Math.round(budget))+' ms, so the CNN is used.';
+  }
+  async tryTransformer(choice,key,w,h) {
+    const T=globalThis.FrameRefineTransformer,d=this.device,{model}=choice;
+    const own=this.transformer={key,title:choice.title};
+    const current=()=>!this.closed && this.transformer===own;
+    const refuse=note=>{if(current()){this.trials[key]=note;this.dropTransformer(note);}};
+    this.transformerNote='Preparing the '+choice.title+' transformer…';
+    const half=!!d.features?.has('shader-f16'),need=T.memory(model,w,h,half);
+    // Far beyond any GPU of today. Do not even stop the picture to find out.
+    if(need>(d.limits.maxStorageBufferBindingSize||2**27) || w*h*model.head.floats>6e11)
+      return refuse('This video is too large for the '+choice.title+' transformer, so the CNN is used.');
+    const test=[];
+    try{
+      own.net=new T(d,model,{width:w,height:h,hdr:this.hdr});
+      await own.net.prepare();
+      if(!current()){own.net.destroy();return;}
+      // Time it on an empty picture, in short pieces between the video frames.
+      const make=()=>{const t=d.createTexture({size:[w,h],format:'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING});test.push(t);return t.createView();};
+      own.net.connect(make(),make());
+      const steps=own.net.steps.length+2;
+      let best=Infinity;
+      for(let run=0;run<3 && best>2;run++){
+        let sum=0;
+        for(let i=0;i<steps && current();i+=6){
+          await d.queue.onSubmittedWorkDone();
+          const encoder=d.createCommandEncoder(),pass=encoder.beginComputePass();
+          own.net.record(pass,i,i+6);pass.end();
+          const start=performance.now();
+          d.queue.submit([encoder.finish()]);
+          await d.queue.onSubmittedWorkDone();
+          sum+=performance.now()-start;
+        }
+        // The first run also loads the shaders. A very slow one is enough.
+        if(run || sum>400)best=Math.min(best,sum);
+        if(sum>400)break;
+      }
+      if(!current())return;
+      own.net.connected=null;
+      own.ms=best;
+    }catch(e){
+      console.warn('Transformer',e.message);
+      refuse('The '+choice.title+' transformer could not start, so the CNN is used.');
+    }finally{for(const t of test)t.destroy();}
+  }
+
   texture(width,height,format='rgba16float') {
     const texture = this.device.createTexture({
       size:[width,height],format,
@@ -214,14 +310,15 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
 
   destroy() {
     this.closed=true;
+    this.dropTransformer();
     this.release();
     this.context?.unconfigure();
     this.device.destroy();
   }
 
-  allocate(w,h,ow,oh,model,views=1,cascade=false,aggressive=false,trial=false,full=null,restore=null) {
-    this.refined=(trial || (aggressive && !!model)) && !!this.refiner;
-    const key=[w,h,ow,oh,model,views,+cascade,+aggressive,+this.fgOnly,+trial,this.refined?this.refiner.hash:'',full,restore?.key].join('/');
+  allocate(w,h,ow,oh,model,views=1,cascade=false,aggressive=false,trial=false,full=null,restore=null,transformer=null) {
+    this.refined=!transformer && (trial || (aggressive && !!model)) && !!this.refiner;
+    const key=[w,h,ow,oh,model,views,+cascade,+aggressive,+this.fgOnly,+trial,this.refined?this.refiner.hash:'',full,restore?.key,+!!transformer].join('/');
     if (this.allocation===key) return;
     this.release();
     this.allocation=key;
@@ -254,8 +351,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.passes.push({name:'edges',pipeline:this.pipelines[aggressive?'edgesFull':'edges'],inputs:[this.base],outputs});
     this.edges=aggressive?outputs:[outputs[0],outputs[1],outputs[0],outputs[1]];
     const pool=[];
-    this.prediction=this.planNetwork(this.base,model,pool);
-    if(!model && trial){
+    this.prediction=transformer?this.texture(w,h):this.planNetwork(this.base,model,pool);
+    if(!model && trial && !transformer){
       this.prediction=this.texture(w,h);
       this.passes.push({pipeline:this.pipelines.spatial,inputs:[this.base],output:this.prediction});
     }
@@ -400,7 +497,10 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const desired=!this.fgOnly && level>0 && (scale>1.001 || (opts.player && !opts.nativeFit)) ? (level>=2?16:8) : 0;
     this.prepareModel(desired,level>=3);
     const network=this.networks[desired];
-    const model=network?.stages && network.status!=='failed' ? desired : 0;
+    // Both predict the same thing, and everything around them stays the same.
+    const transformer=!this.fgOnly && (scale>1.001 || opts.player && !opts.nativeFit)?this.transformerFor(w,h,interval,rate):null;
+    this.transforming=transformer;
+    const model=!transformer && network?.stages && network.status!=='failed' ? desired : 0;
     const aggressive=!this.fgOnly && level>=3;
     const effort=opts.effort??2;
     // Keep the full 16-channel network and temporal/detail passes at HD.
@@ -413,7 +513,11 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     // Keep the captured pixels for the original side of a comparison.
     const restore=this.fgOnly?null:opts.restore;
     const full=restore || compare && !this.fgOnly && opts.captured?.[0]>w?opts.captured:null;
-    this.allocate(w,h,ow,oh,model,views,cascade,aggressive,!!opts.trial && !this.fgOnly,full,restore);
+    this.allocate(w,h,ow,oh,model,views,cascade,aggressive,!!opts.trial && !this.fgOnly,full,restore,transformer);
+    if(transformer && transformer.net.connected!==this.prediction){
+      transformer.net.connected=this.prediction;
+      transformer.net.connect(this.raw.view,this.prediction.view);
+    }
     const [width,height]=opts.plane||[ow,oh];
     const resized=this.canvas.width!==width || this.canvas.height!==height;
     if (this.canvas.width!==width) this.canvas.width=width;
@@ -421,7 +525,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const d=this.device;
     const external=opts.player || d.importExternalTexture({source:video,colorSpace:this.hdr?'display-p3':'srgb'});
     const temporal=level===0?0:level===1?.19:aggressive?.26:stable?.46:.24;
-    const sharpness=level===0?.26:level===1?.32:aggressive?(model?.57:.72):stable?.24:.64;
+    const sharpness=level===0?.26:level===1?.32:aggressive?(model||transformer?.57:.72):stable?.24:.64;
     const cleanup=(h<=360?.65:h<=720?.4:.23)*(level===0?.7:aggressive?.38:level===2&&!stable?.81:1);
     // The first frame only fills the motion pictures.
     const wants=this.allowed(rate)>1.05;
@@ -431,7 +535,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     // that saving under load never changes them.
     const steady=!this.fgOnly && temporal>0 && rate>1.05;
     this.values.set([ow,oh,+this.history,sharpness,cleanup,temporal,+this.hdr,
-      generation?0:1,compare?(opts.split??50)/100:0,+(!!model || this.refined),+(level>=2),+this.priorMotion,opts.white || 1,+aggressive,+cascade,
+      generation?0:1,compare?(opts.split??50)/100:0,+(!!model || this.refined || !!transformer),+(level>=2),+this.priorMotion,opts.white || 1,+aggressive,+cascade,
       +(width!==ow || height!==oh)]);
     d.queue.writeBuffer(this.uniform,0,this.values);
     const encoder=d.createCommandEncoder(), enc=encoder.beginComputePass();
@@ -450,6 +554,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       if(this.full)this.run(enc,unpack,[external],this.full);
     this.run(enc,'clean',[this.raw],this.base);
     for (const step of this.passes) this.runNetworkPass(enc,step);
+    transformer?.net.record(enc);
     this.run(enc,'reconstruct',[this.base,this.prediction,this.highPass,...this.edges],this.restore?.inner||this.fresh);
     if(this.restore)this.pass(enc,'compose',[this.restore.inner.view,this.full.view,this.raw.view,this.restore.box,this.restore.exact],this.fresh);
     [this.older,this.old,this.current]=[this.old,this.current,this.older];

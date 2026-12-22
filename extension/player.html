@@ -1,12 +1,13 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src https://models.framerefine.local; script-src 'self'; style-src 'unsafe-inline'">
 <title>FrameRefine player renderer</title>
 <style>body{margin:0;overflow:hidden;background:black}canvas{display:block;width:100vw;height:100vh}</style>
 <canvas></canvas>
 <script src="models.js"></script>
 <script src="shaders.js"></script>
+<script src="transformer.js"></script>
 <script src="engine.js"></script>
 <script src="indicator.js"></script>
 <script src="restore.js"></script>

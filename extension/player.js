@@ -130,6 +130,29 @@
     }
     // 10-bit pictures are too coarse to undo a browser's enlargement.
     const usable=()=>player?.packed?null:plan;
+    // The transformer of the chosen mode. Training replaces the files, so read
+    // them again after every change of the setting.
+    const titles={efficient:'Efficient',balanced:'Balanced',max:'Max Quality',aggressive:'Aggressive'};
+    let architecture='',note='',strained=0;
+    async function choose(settings){
+      const {mode}=settings,wanted=settings.architecture==='transformer' && settings.upscale!==false?mode:'';
+      if(architecture===wanted)return;
+      architecture=wanted;note='';
+      engine.useTransformer(null);
+      if(!wanted)return;
+      let problem='';
+      // Adaptive takes the best one that is trained.
+      for(const name of titles[mode]?[mode]:['max','balanced','efficient']){
+        try{
+          const answer=await fetch('https://models.framerefine.local/'+name+'.frt',{cache:'no-store'});
+          if(!answer.ok)throw 0;
+          const model=FrameRefineTransformer.parse(await answer.arrayBuffer());
+          if(architecture===wanted)engine.useTransformer({id:name+'/'+Date.now(),title:titles[name],model});
+          return;
+        }catch(e){if(e instanceof Error && !(e instanceof TypeError))problem=e.message;}
+      }
+      if(architecture===wanted)note=(problem||'The '+(titles[mode]?titles[mode]+' ':'')+'transformer is not trained yet.')+' The CNN is used.';
+    }
     const found=()=>usable()?'Original '+plan.w+' × '+plan.h+' recovered':browser?'Original size not found':'';
     const times=[];
     function refresh(now){
@@ -156,17 +179,17 @@
       // The last picture stays in shared memory while the video is paused.
       if(!plan && tries<4 && !player.packed)look(current);
       const level=levelNow(current.mode);
-      const key=[engine.networks[level===1?8:16]?.status,engine.refiner?.hash,current.mode,current.preset,current.upscale,current.compare,current.indicator,current.fgIndicator,current.frames,grid].join('/');
+      const key=[engine.networks[level===1?8:16]?.status,engine.refiner?.hash,engine.choice?.id,engine.transformer?.ms,current.mode,current.preset,current.upscale,current.compare,current.indicator,current.fgIndicator,current.frames,grid].join('/');
       if(drawn===key)return;
       drawn=key;
       engine.resetHistory();
       engine.process(source,{upscale:current.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,rate:1,captured:captured(),restore:usable(),interval,compare:current.compare,split:current.split,
         stable:current.mode==='max' && current.preset==='stability',player,white,nativeFit:!!nativeWidth});
       engine.device.queue.onSubmittedWorkDone().then(()=>{
-        indicator.update(current,level,null);
+        indicator.update(current,level,null,0,0,!!engine.transforming);
         send('shown');
         send('stats',{metrics:{state:'Paused',reason:['Enhanced still · '+engine.modelName,found()].filter(Boolean).join(' · '),source:source.videoWidth+' × '+source.videoHeight,
-          output:width+' × '+height,adapter:engine.adapter,mode:current.upscale===false?'FG':FrameRefineEngine.modes[level],refresh:hz,hdr,model:engine.modelName}});
+          output:width+' × '+height,adapter:engine.adapter,mode:current.upscale===false?'FG':FrameRefineEngine.modes[level],refresh:hz,hdr,model:engine.modelName,note:note||engine.transformerNote||''}});
       });
     },150);
     bridge.addEventListener('message',event=>{
@@ -176,10 +199,11 @@
         // Paused video has no next frame to pick this up.
         if(!event.data.timestamp)engine.setSplit(split);
       }
-      if(event.data.still){current={...event.data.settings,split};return;}
+      if(event.data.still){current={...event.data.settings,split};choose(current);return;}
       if(!event.data.timestamp)return;
       const {timestamp,settings,half,factor=1,packed=false,lost=0}=event.data;
       if(split!==undefined)settings.split=split;
+      choose(settings);
       const wanted=FrameRefineEngine.levelFor(settings.mode,levelCap);
       if(browser)remember(settings.upscale===false?'fg':wanted);
       settings.lsfgActive=event.data.lsfgActive;
@@ -256,7 +280,7 @@
         const cost=now-Math.max(uploaded,lastDone);
         lastDone=now;
         measured=measured?.82*measured+.18*cost:cost;
-        indicator.update(settings,level,rates);
+        indicator.update(settings,level,rates,0,0,!!engine.transforming);
         send('shown');
         if(waiting && room())render(waiting);
         // A gap in playback clears the interval while this frame is in flight.
@@ -273,8 +297,17 @@
             ', upload '+uploading.toFixed(1)+' ms, render '+measured.toFixed(1)+' ms, '+(player.packed?'10-bit':hdr?'16-bit':'8-bit')+
             ', page refreshes '+(refreshes/seconds).toFixed(0)+'/s, generated '+(((engine.extra||0)-(counted||0))/seconds).toFixed(1)+'/s, views '+engine.views+', saving '+(engine.relief||0),
           hdr,interpolating:rates.generating,
-          model:engine.modelName}});
+          model:engine.modelName,note:note||engine.transformerNote||''}});
         count=missing=dropped=refreshes=0;counted=engine.extra||0;
+        if(engine.transforming){
+          // The CNN takes over before anything else is given up.
+          strained=measured>interval*.9 || skips>received*.1?strained+1:0;
+          if(strained>=2){engine.refuseTransformer(measured,interval);strained=0;}
+          skips=received=0;warmup=false;
+          prevCount=engine.submitted||0;lastReport=now;
+          return;
+        }
+        strained=0;
         if(browser && !warmup && settings.upscale!==false){
           // Frames wait behind the page's own work, so watch skips as well.
           if(measured>interval*.8 || skips>received*.15){

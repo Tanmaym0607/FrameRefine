@@ -465,6 +465,9 @@ sealed class PlayerOverlay:Form
             core.Settings.AreHostObjectsAllowed=false;
             core.SetVirtualHostNameToFolderMapping("renderer.framerefine.local",Path.Combine(AppContext.BaseDirectory,"extension"),
                 CoreWebView2HostResourceAccessKind.Deny);
+            string models=Path.Combine(Bridge.Folder,"transformer");
+            Directory.CreateDirectory(models);
+            core.SetVirtualHostNameToFolderMapping("models.framerefine.local",models,CoreWebView2HostResourceAccessKind.Allow);
             core.NavigationStarting+=(_,arg)=>arg.Cancel=arg.Uri!=Address;
             core.ProcessFailed+=(_,arg)=>Failure=arg.ProcessFailedKind.ToString();
             core.WebMessageReceived+=Message;

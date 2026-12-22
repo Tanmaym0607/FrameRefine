@@ -17,17 +17,17 @@ record Options(string Mode="balanced", string Preset="detail", string Power="ac"
     bool Indicator=true, bool Players=true, int DynamicFps=0, bool Upscale=true, int LastFrames=0,
     string FgEngine="builtin", int FlowScale=100, bool OriginalSdr=false, bool DrawFps=false,
     bool LsHdr=true,int CaptureApi=1,int Latency=3,bool Suspended=false,int Split=50,bool NativeHdr=true,
-    bool ShowFps=true,bool FgIndicator=true,bool AutoUpdate=true)
+    bool ShowFps=true,bool FgIndicator=true,bool AutoUpdate=true,string Architecture="cnn")
 {
     public bool Valid => Split is >=1 and <=99 && Mode is "efficient" or "balanced" or "max" or "aggressive" or "adaptive" or "experimental" &&
         FgEngine is "builtin" or "lsfg" && FlowScale is >=25 and <=100 && CaptureApi is 0 or 1 && Latency is >=1 and <=3 &&
         Preset is "detail" or "stability" && Power is "ac" or "always" or "off" && Frames is >=0 and <=6 &&
-        LastFrames is 0 or (>=2 and <=6) && DynamicFps is >=0 and <=1000;
+        Architecture is "cnn" or "transformer" && LastFrames is 0 or (>=2 and <=6) && DynamicFps is >=0 and <=1000;
 }
 
 record Metrics(string State, string Reason="", string Source="", string Output="", double Fps=0, double Rendered=0,
     double Ms=0, string Mode="", string Model="", bool Hdr=false, int Refresh=0, string Adapter="", bool Interpolating=false,
-    string Viewport="",string Path="",int Generated=0,string Client="",bool Fullscreen=false,bool Focused=false,bool Playing=false,string Timing="");
+    string Viewport="",string Path="",int Generated=0,string Client="",bool Fullscreen=false,bool Focused=false,bool Playing=false,string Timing="",string Note="");
 record Message(string Type, Options? Settings, double Score, Metrics? Stats, PlayerBounds? Bounds, string? Field=null, JsonElement Value=default, bool? Scaled=null);
 record State(Options Settings,bool Online,bool Enabled,bool Selected,Metrics? Stats,Residual? Residual,DisplayInfo? Display,bool LsfgActive,string LsfgStatus,ScaleInfo? Scale=null,int ScaleRequest=0,bool ScaleOn=false);
 record ScaleInfo(bool On,int Count,string Notice);
@@ -260,6 +260,7 @@ sealed class Coordinator
         Save(field switch {
             "upscale"=>s with { Upscale=value.GetBoolean() },
             "mode"=>s with { Mode=value.GetString()!, Upscale=true },
+            "architecture"=>s with { Architecture=value.GetString()! },
             "preset"=>s with { Preset=value.GetString()! },
             "power"=>s with { Power=value.GetString()! },
             "frames"=>s with { Frames=value.GetInt32() },

@@ -1,13 +1,14 @@
 // Local tiled inference. The PNG export contains only the finished picture.
 window.openImageStudio=function(state){
   const $=id=>document.getElementById(id);
-  if($('imageFile'))return;
+  if($('imageFile')){$('studio').refresh();return;}
   $('studio').innerHTML=`
     <article>
       <div class="topline"><h2>Image processing</h2><small>Offline · PNG export</small></div>
       <div class="toolbar">
         <button id="chooseImage">Open image</button>
         <input type="file" accept="image/png,image/jpeg,image/webp,image/bmp" hidden id="imageFile">
+        <label>Architecture<select id="imageArchitecture"><option value="cnn">CNN</option><option value="transformer">Transformer</option></select></label>
         <label>Model<select id="imageModel">
           <option value="efficient">Efficient</option><option value="balanced">Balanced</option>
           <option value="max">Max Quality</option><option value="aggressive">Aggressive</option>
@@ -31,7 +32,7 @@ window.openImageStudio=function(state){
         <input aria-label="Comparison divider" type="range" min="0" max="100" value="50" id="wipe" disabled>
         <small>Upscaled</small><button id="zoom" disabled>100%</button>
       </div>
-      <p class="note">The divider only affects the preview. Test weights apply to their matching model only. They leave video playback unchanged.</p>
+      <p class="note" id="imageNote">The divider only affects the preview. Test weights apply to their matching model only. They leave video playback unchanged.</p>
     </article>`;
   const model=$('imageModel'),scale=$('imageScale'),canvas=$('picture'),box=$('viewport'),wipe=$('wipe');
   const report=text=>$('imageStatus').textContent=text;
@@ -39,12 +40,48 @@ window.openImageStudio=function(state){
   const info={efficient:'Spatial resampling and edge cleanup without a neural network.',balanced:'FSRCNNX 8-channel reconstruction.',
     max:'FSRCNNX 16-channel reconstruction. Still images use spatial detail without temporal blending.',
     aggressive:'16-channel neural ensemble with context-based texture synthesis. At 3× and 4× it also runs a second neural stage. Inferred details can be inaccurate.'};
+  const architecture=$('imageArchitecture'),transformer=()=>architecture.value==='transformer';
+  const names={efficient:'Efficient',balanced:'Balanced',max:'Max Quality',aggressive:'Aggressive'};
+  const learned={
+    efficient:'Smallest transformer. Stays faithful to the picture.',
+    balanced:'Compares every area with its surroundings and with similar patterns further away. Stays faithful to the picture.',
+    max:'Largest faithful transformer. Slowest.',
+    aggressive:'Rebuilds missing detail as a plausible guess. Faces and small text can come out wrong.'};
+  const footer=$('imageNote').textContent,loaded={};
+  architecture.value=state?.settings?.architecture==='transformer'?'transformer':'cnn';
   model.value=info[state?.settings?.mode]?state.settings.mode:'aggressive';
   let source,filename,output,custom,cancelled=false,running=false,zoom=false;
   const progress=$('progress');
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const run=$('processImage');
-  const help=()=>{$('imageHelp').textContent=info[model.value];};
+  // Which transformers are trained, and how good they are.
+  function describe(){
+    const on=transformer(),found=loaded[model.value];
+    for(const option of model.options)
+      option.textContent=names[option.value]+(on && !loaded[option.value]?.head?' · not trained yet':'');
+    $('weights').hidden=on;
+    run.disabled=!running && (!source || on && !found?.head);
+    if(!on){$('imageNote').textContent=footer;return;}
+    if(!found?.head){
+      $('imageNote').textContent=found?.message || 'This model is not trained yet. It appears here on its own once training has made a first version.';
+      return;
+    }
+    const {hours,gain={},better,data}=found.head,gains=Object.values(gain);
+    const mean=gains.reduce((a,b)=>a+b,0)/Math.max(1,gains.length);
+    $('imageNote').textContent=[hours!=null?'Trained for '+hours+' hours':'',
+      gains.length?(mean>=0?'+':'')+mean.toFixed(2)+' dB against the CNN on pictures it has never seen':'',
+      better||model.value==='aggressive'?'':'Not better than the CNN yet',data?'Data: '+data:''].filter(Boolean).join(' · ');
+  }
+  // Training replaces these files, so look again whenever the tab opens.
+  async function find(name){
+    try{
+      const answer=await fetch('https://models.framerefine.local/'+name+'.frt',{cache:'no-store'});
+      if(!answer.ok)throw 0;
+      loaded[name]=FrameRefineTransformer.parse(await answer.arrayBuffer());
+    }catch(e){loaded[name]=e instanceof Error && !(e instanceof TypeError)?e:null;}
+  }
+  $('studio').refresh=async()=>{await Promise.all(Object.keys(names).map(find));describe();};
+  const help=()=>{$('imageHelp').textContent=(transformer()?learned:info)[model.value];describe();};
   $('aboutImage').onclick=()=>{$('imageHelp').hidden=!$('imageHelp').hidden;help();};
   help();
   function layout(){
@@ -74,7 +111,7 @@ window.openImageStudio=function(state){
     if(source){draw();report(filename+' · '+source.width+' × '+source.height);}
     help();
   }
-  model.onchange=scale.onchange=reset;
+  architecture.onchange=model.onchange=scale.onchange=reset;
   $('chooseImage').onclick=()=>$('imageFile').click();
   $('imageFile').onchange=e=>load(e.target.files[0]);
   $('weights').onclick=()=>{
@@ -98,7 +135,7 @@ window.openImageStudio=function(state){
       if(!/^image\/(png|jpeg|webp|bmp)$/.test(file.type))throw Error('Choose a supported image.');
       const image=await createImageBitmap(file);
       source?.close();source=image;filename=file.name;
-      $('empty').hidden=true;canvas.hidden=false;run.disabled=false;$('zoom').disabled=false;
+      $('empty').hidden=true;canvas.hidden=false;$('zoom').disabled=false;
       reset();
     }catch(e){report(e.message);}
   }
@@ -117,22 +154,71 @@ window.openImageStudio=function(state){
     if(!blob){report('PNG export failed.');return;}
     const link=document.createElement('a');
     link.href=URL.createObjectURL(blob);
-    link.download=filename.replace(/\.[^.]+$/,'')+'-'+model.value+'-'+scale.value+'x.png';
+    link.download=filename.replace(/\.[^.]+$/,'')+'-'+(transformer()?'transformer-':'')+model.value+'-'+scale.value+'x.png';
     link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000);
   },'image/png');
+  const surface=(w,h)=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=w;canvas.height=h;
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    if(!ctx)throw Error('Unable to allocate the output image.');
+    return [canvas,ctx];
+  };
+  // Doubles the picture tile by tile, twice for 3x and 4x. null when cancelled.
+  async function withTransformer(factor){
+    const engine=await FrameRefineTransformer.create(loaded[model.value]);
+    try{
+      let picture=source;
+      const passes=factor===2?1:2;
+      for(let pass=0;pass<passes;pass++){
+        const w=picture.width,h=picture.height,[small,from]=surface(w,h);
+        // Transparent pixels would bring their hidden color into the edges.
+        if(!pass){from.fillStyle='#808080';from.fillRect(0,0,w,h);}
+        from.drawImage(picture,0,0);
+        const pixels=from.getImageData(0,0,w,h).data;
+        const [large,to]=surface(w*2,h*2);
+        const finished=await engine.double(pixels,w,h,(bytes,size,edge,x,y,cw,ch)=>
+          to.putImageData(new ImageData(bytes,size,size),x-edge,y-edge,edge,edge,cw,ch),async(done,total)=>{
+          progress.max=total*passes;progress.value=done+pass*total;
+          report('Processing tile '+(done+1)+' / '+total+(passes>1?' · pass '+(pass+1)+' of 2':''));
+          await wait(0);
+          return !cancelled;
+        });
+        small.width=0;
+        if(!finished)return null;
+        picture=large;
+      }
+      if(factor!==3)return picture;
+      const [result,ctx]=surface(source.width*3,source.height*3);
+      ctx.imageSmoothingQuality='high';
+      ctx.drawImage(picture,0,0,result.width,result.height);
+      return result;
+    }finally{engine.destroy();}
+  }
   run.onclick=async()=>{
     if(running){cancelled=true;return;}
     cancelled=false;running=true;run.textContent='Cancel';
-    const controls=[model,scale,$('chooseImage'),$('weights')];
+    const controls=[architecture,model,scale,$('chooseImage'),$('weights')];
     controls.forEach(el=>el.disabled=true);
     reset();progress.hidden=false;progress.value=0;
     let engine,texture,error;
     try{
       const factor=Number(scale.value),level=FrameRefineEngine.levelFor(model.value,3);
-      const w=source.width,h=source.height;
-      if(Math.max(w,h)*factor>32767||w*h*factor*factor>90000000)throw Error('Output exceeds the canvas limit. Choose a smaller scale or crop the input.');
+      const w=source.width,h=source.height,peak=transformer() && factor===3?4:factor;
+      if(Math.max(w,h)*peak>32767||w*h*peak*peak>90000000)throw Error('Output exceeds the canvas limit. Choose a smaller scale or crop the input.');
       const gpu=document.createElement('canvas');
       report('Preparing GPU…');
+      if(transformer()){
+        const result=await withTransformer(factor);
+        if(!result || cancelled)return;
+        const ctx=result.getContext('2d');
+        ctx.globalCompositeOperation='destination-in';
+        ctx.drawImage(source,0,0,result.width,result.height);
+        ctx.globalCompositeOperation='source-over';
+        output=result;wipe.disabled=$('saveImage').disabled=false;draw();
+        report(w+' × '+h+' → '+result.width+' × '+result.height+' · Transformer '+names[model.value]);
+        return;
+      }
       engine=await FrameRefineEngine.create(gpu,false,reason=>error=reason);
       if(level){
         const width=level===1?8:16;
@@ -183,8 +269,9 @@ window.openImageStudio=function(state){
     finally{
       texture?.destroy();engine?.destroy();
       controls.forEach(el=>el.disabled=false);
-      running=false;progress.hidden=true;run.textContent='Upscale';
+      running=false;progress.hidden=true;run.textContent='Upscale';describe();
       if(cancelled)report('Cancelled');
     }
   };
+  $('studio').refresh();
 };

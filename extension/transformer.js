@@ -1,5 +1,6 @@
-// Experimental image transformer. Separate from the video engine and its
-// networks. The same model as training/transformer/model.py, tile by tile.
+// The transformer: another way to enlarge a picture than the CNN in models.js.
+// The same model as model.py of the training. Pictures go through it tile by
+// tile, video as a whole, on the device of the video engine.
 globalThis.FrameRefineTransformer = class FrameRefineTransformer {
   static tile=192;
   static pad=32;
@@ -32,10 +33,16 @@ globalThis.FrameRefineTransformer = class FrameRefineTransformer {
     catch(e){device.destroy();throw e;}
   }
 
-  constructor(device,model) {
+  // live: {width,height,hdr} of a video. Its picture is a texture with RGB, and
+  // only the luminance at twice the size comes out, as from the CNN.
+  constructor(device,model,live) {
     this.device=device;
     this.model=model;
     this.buffers=[];
+    this.live=live;
+    const area=n=>live?Math.ceil(n/64)*64:FrameRefineTransformer.tile;
+    this.width=area(live?.width);this.height=area(live?.height);
+    if(live)return;
     device.lost.then(info=>{if(!this.closed)this.error='The GPU stopped: '+(info.message||info.reason);});
     device.onuncapturederror=e=>{this.error??=e.error.message;};
   }
@@ -58,20 +65,23 @@ globalThis.FrameRefineTransformer = class FrameRefineTransformer {
   raw(values){return this.buffer(values.byteLength,Float32Array.from(values));}
 
   async prepare() {
-    const T=FrameRefineTransformer.tile,{dim:d,groups,get}=this.model,D=d/4,h=3*d,H=h/4;
+    const {dim:d,groups,get}=this.model,D=d/4,h=3*d,H=h/4,{live}=this;
+    // Half floats between the steps save half the memory traffic of a video.
+    const small=!!live && !!this.device.features?.has('shader-f16');
     const io=(list,first=0)=>list.map(([name,type,access='read'],i)=>
       `@group(0) @binding(${first+i}) var<storage,${access}> ${name}: array<${type}>;`).join('\n');
-    const main=(bindings,body,extra='')=>`const T:i32=${T};const D:u32=${D}u;
+    const main=(bindings,body,extra='')=>`${small?'enable f16;alias S=vec4<f16>;':'alias S=vec4f;'}
+      const area=vec2i(${this.width},${this.height});const D:u32=${D}u;
       ${io(bindings)}
       ${extra}
       @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3u){
-        let p=vec2i(id.xy);let at=id.y*u32(T)+id.x;
+        let p=vec2i(id.xy);let at=id.y*u32(area.x)+id.x;
         ${body}
       }`;
     // Normalised features of this pixel, in n.
     const norm=`var<private> n:array<vec4f,D>;
       fn normal(at:u32){
-        var sum=vec4f(0.);for(var i=0u;i<D;i++){n[i]=x[at*D+i];sum+=n[i];}
+        var sum=vec4f(0.);for(var i=0u;i<D;i++){n[i]=vec4f(x[at*D+i]);sum+=n[i];}
         let mean=dot(sum,vec4f(1.))/f32(4u*D);
         var spread=0.;for(var i=0u;i<D;i++){n[i]-=mean;spread+=dot(n[i],n[i]);}
         let k=inverseSqrt(spread/f32(4u*D)+1e-5);
@@ -83,45 +93,65 @@ globalThis.FrameRefineTransformer = class FrameRefineTransformer {
           var sum=bias[o];
           for(var k=0;k<9;k++){
             let q=p+vec2i(k%3-1,k/3-1);
-            if(any(q<vec2i(0)) || any(q>=vec2i(T))){continue;}
-            let begin=u32(q.y*T+q.x)*${ins}u;let w=(o*9u+u32(k))*${ins}u;
-            for(var i=0u;i<${ins}u;i++){sum+=weight[w+i]*source[begin+i];}
+            if(any(q<vec2i(0)) || any(q>=area)){continue;}
+            let begin=u32(q.y*area.x+q.x)*${ins}u;let w=(o*9u+u32(k))*${ins}u;
+            for(var i=0u;i<${ins}u;i++){sum+=weight[w+i]*vec4f(source[begin+i]);}
           }
           ${finish}
         }`;
     const code={
-      enter:main([...W,['source','vec4f'],['dest','vec4f','read_write'],['keep','vec4f','read_write']],
-        conv(1,D,'dest[at*D+o]=sum;keep[at*D+o]=sum;')),
-      gather:main([...W,['source','vec4f'],['dest','vec4f','read_write'],['keep','vec4f']],
-        conv(D,D,'dest[at*D+o]=sum+keep[at*D+o];')),
-      leave:main([...W,['source','vec4f'],['input','vec4f'],['picture','u32','read_write']],`
+      enter:main([...W,['source','S'],['dest','S','read_write'],['keep','S','read_write']],
+        conv(1,D,'dest[at*D+o]=S(sum);keep[at*D+o]=S(sum);')),
+      gather:main([...W,['source','S'],['dest','S','read_write'],['keep','S']],
+        conv(D,D,'dest[at*D+o]=S(sum+vec4f(keep[at*D+o]));')),
+      ...live?{
+      // The picture, continued to whole windows like a mirror.
+      take:`${small?'enable f16;alias S=vec4<f16>;':'alias S=vec4f;'}
+      @group(0) @binding(0) var picture:texture_2d<f32>;
+      @group(0) @binding(1) var<storage,read_write> dest:array<S>;
+      @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3u){
+        let last=vec2i(textureDimensions(picture))-1;
+        let q=vec2i(id.xy)%max(2*last,vec2i(1));
+        dest[id.y*${this.width}u+id.x]=S(vec4f(clamp(textureLoad(picture,min(q,2*last-q),0).rgb,vec3f(0.),vec3f(1.)),0.));
+      }`,
+      give:main([...W,['source','S']],`
+        if(any(id.xy>=textureDimensions(dest))){return;}
         var color:array<vec4f,3>;
         ${conv(D,3,'color[o]=sum;')}
-        let base=input[at];
+        let base=textureLoad(picture,p,0).rgb;
+        let k=vec3f(${live.hdr?'.229,.692,.079':'.2126,.7152,.0722'});
+        // The CNN's order: down first, then right.
+        textureStore(dest,p,(dot(base,k)+k.x*color[0]+k.y*color[1]+k.z*color[2]).xzyw);`,`
+        @group(0) @binding(3) var picture:texture_2d<f32>;
+        @group(0) @binding(4) var dest:texture_storage_2d<rgba16float,write>;`)}:{
+      leave:main([...W,['source','S'],['input','S'],['picture','u32','read_write']],`
+        var color:array<vec4f,3>;
+        ${conv(D,3,'color[o]=sum;')}
+        let base=vec4f(input[at]);
         for(var k=0u;k<4u;k++){
           let rgb=vec3f(color[0][k],color[1][k],color[2][k])+base.rgb;
-          picture[(id.y*2u+k/2u)*u32(2*T)+id.x*2u+k%2u]=pack4x8unorm(vec4f(rgb,1.));
-        }`),
-      ask:main([...N,...W,['x','vec4f'],['dest','vec4f','read_write']],`
+          picture[(id.y*2u+k/2u)*u32(2*area.x)+id.x*2u+k%2u]=pack4x8unorm(vec4f(rgb,1.));
+        }`)},
+      ask:main([...N,...W,['x','S'],['dest','S','read_write']],`
         normal(at);
         for(var o=0u;o<3u*D;o++){
           var sum=bias[o];for(var i=0u;i<D;i++){sum+=weight[o*D+i]*n[i];}
-          dest[at*3u*D+o]=sum;
+          dest[at*3u*D+o]=S(sum);
         }`,norm),
-      feed:main([...N,...W,['x','vec4f'],['dest','vec4f','read_write']],`
+      feed:main([...N,...W,['x','S'],['dest','S','read_write']],`
         normal(at);
         for(var o=0u;o<${H}u;o++){
           var sum=bias[o];for(var i=0u;i<D;i++){sum+=weight[o*D+i]*n[i];}
-          dest[at*${H}u+o]=sum;
+          dest[at*${H}u+o]=S(sum);
         }`,norm),
-      gate:main([['near','vec4f'],['offset','vec4f'],...W,['source','vec4f'],['x','vec4f','read_write']],`
+      gate:main([['near','vec4f'],['offset','vec4f'],...W,['source','S'],['x','S','read_write']],`
         var v:array<vec4f,${H}>;
         for(var c=0u;c<${H}u;c++){v[c]=offset[c];}
         for(var k=0;k<9;k++){
           let q=p+vec2i(k%3-1,k/3-1);
-          if(any(q<vec2i(0)) || any(q>=vec2i(T))){continue;}
-          let begin=u32(q.y*T+q.x)*${H}u;
-          for(var c=0u;c<${H}u;c++){v[c]+=near[c*9u+u32(k)]*source[begin+c];}
+          if(any(q<vec2i(0)) || any(q>=area)){continue;}
+          let begin=u32(q.y*area.x+q.x)*${H}u;
+          for(var c=0u;c<${H}u;c++){v[c]+=near[c*9u+u32(k)]*vec4f(source[begin+c]);}
         }
         for(var i=0u;i<${H/2}u;i++){
           let b=v[i+${H/2}u];
@@ -129,9 +159,9 @@ globalThis.FrameRefineTransformer = class FrameRefineTransformer {
         }
         for(var o=0u;o<D;o++){
           var sum=bias[o];for(var i=0u;i<${H/2}u;i++){sum+=weight[o*${H/2}u+i]*v[i];}
-          x[at*D+o]+=sum;
+          x[at*D+o]=S(vec4f(x[at*D+o])+sum);
         }`),
-      memory:main([...N,...W,['keys','vec4f'],['values','vec4f'],['x','vec4f','read_write']],`
+      memory:main([...N,...W,['keys','vec4f'],['values','vec4f'],['x','S','read_write']],`
         normal(at);
         var q:array<vec4f,4>;
         for(var o=0u;o<4u;o++){var sum=bias[o];for(var i=0u;i<D;i++){sum+=weight[o*D+i]*n[i];}q[o]=sum;}
@@ -143,44 +173,44 @@ globalThis.FrameRefineTransformer = class FrameRefineTransformer {
         var sum=0.;for(var m=0u;m<64u;m++){s[m]=exp(s[m]-top);sum+=s[m];}
         for(var i=0u;i<D;i++){
           var v=vec4f(0.);for(var m=0u;m<64u;m++){v+=s[m]*values[m*D+i];}
-          x[at*D+i]+=v/sum;
+          x[at*D+i]=S(vec4f(x[at*D+i])+v/sum);
         }`,norm)
     };
     // One pixel asks the 64 pixels of its set. Near: a window of 8 x 8. Far:
     // every 8th pixel of a 64 x 64 area.
-    const attention=(far,move)=>main([...W,['place','f32'],['qkv','vec4f'],['x','vec4f','read_write']],`
-        let r=(p+vec2i(T-${move}))%T;
+    const attention=(far,move)=>main([...W,['place','f32'],['qkv','S'],['x','S','read_write']],`
+        let r=(p+area-${move})%area;
         let corner=${far?'(r/64)*64+r%8':'(r/8)*8'};
         let mine=${far?'(r%64)/8':'r%8'};
         var begin:array<u32,64>;var spot:array<u32,64>;
         for(var t=0;t<64;t++){
           let cell=vec2i(t%8,t/8);
-          let q=(corner+cell${far?'*8':''}+${move})%T;
-          begin[t]=u32(q.y*T+q.x)*3u*D;
+          let q=(corner+cell${far?'*8':''}+${move})%area;
+          begin[t]=u32(q.y*area.x+q.x)*3u*D;
           let away=mine-cell+7;
           spot[t]=u32(away.y*15+away.x);
         }
         var y:array<vec4f,D>;
         for(var head=0u;head<${d/16}u;head++){
           let a=at*3u*D+head*4u;
-          let q0=qkv[a];let q1=qkv[a+1u];let q2=qkv[a+2u];let q3=qkv[a+3u];
+          let q0=vec4f(qkv[a]);let q1=vec4f(qkv[a+1u]);let q2=vec4f(qkv[a+2u]);let q3=vec4f(qkv[a+3u]);
           var s:array<f32,64>;var top=-1e9;
           for(var t=0u;t<64u;t++){
             let k=begin[t]+D+head*4u;
-            s[t]=.25*(dot(q0,qkv[k])+dot(q1,qkv[k+1u])+dot(q2,qkv[k+2u])+dot(q3,qkv[k+3u]))+place[head*225u+spot[t]];
+            s[t]=.25*(dot(q0,vec4f(qkv[k]))+dot(q1,vec4f(qkv[k+1u]))+dot(q2,vec4f(qkv[k+2u]))+dot(q3,vec4f(qkv[k+3u])))+place[head*225u+spot[t]];
             top=max(top,s[t]);
           }
           var sum=0.;var v0=vec4f(0.);var v1=v0;var v2=v0;var v3=v0;
           for(var t=0u;t<64u;t++){
             let w=exp(s[t]-top);sum+=w;
             let v=begin[t]+2u*D+head*4u;
-            v0+=w*qkv[v];v1+=w*qkv[v+1u];v2+=w*qkv[v+2u];v3+=w*qkv[v+3u];
+            v0+=w*vec4f(qkv[v]);v1+=w*vec4f(qkv[v+1u]);v2+=w*vec4f(qkv[v+2u]);v3+=w*vec4f(qkv[v+3u]);
           }
           y[head*4u]=v0/sum;y[head*4u+1u]=v1/sum;y[head*4u+2u]=v2/sum;y[head*4u+3u]=v3/sum;
         }
         for(var o=0u;o<D;o++){
           var sum=bias[o];for(var i=0u;i<D;i++){sum+=weight[o*D+i]*y[i];}
-          x[at*D+o]+=sum;
+          x[at*D+o]=S(vec4f(x[at*D+o])+sum);
         }`);
     for(const far of [0,1])for(const odd of [0,1])code['look'+far+odd]=attention(far,odd?(far?32:4):0);
     const pipelines={};
@@ -188,10 +218,13 @@ globalThis.FrameRefineTransformer = class FrameRefineTransformer {
       pipelines[name]=await this.device.createComputePipelineAsync({label:name,layout:'auto',
         compute:{module:this.device.createShaderModule({label:name,code:text}),entryPoint:'main'}});
     }));
-    const pixels=T*T,floats=n=>this.buffer(pixels*n*4);
+    if(this.closed)throw Error('Closed');
+    const pixels=this.width*this.height,floats=n=>this.buffer(pixels*n*(small?2:4));
     this.input=floats(4);
-    this.picture=this.buffer(4*pixels*4);
-    this.result=this.device.createBuffer({size:4*pixels*4,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+    if(!live){
+      this.picture=this.buffer(4*pixels*4);
+      this.result=this.device.createBuffer({size:4*pixels*4,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+    }
     const x=floats(d),y=floats(d),keep=floats(d),wide=floats(3*d);
     this.steps=[];
     const step=(name,...buffers)=>this.steps.push([pipelines[name],this.device.createBindGroup({label:name,
@@ -215,8 +248,30 @@ globalThis.FrameRefineTransformer = class FrameRefineTransformer {
       }
     }
     step('gather',...conv3('gather',d,d),x,y,keep);
-    step('leave',...conv3('leave',12,d),y,this.input,this.picture);
+    if(live)Object.assign(this,{taking:pipelines.take,giving:pipelines.give,last:[...conv3('leave',12,d),y]});
+    else step('leave',...conv3('leave',12,d),y,this.input,this.picture);
     return this;
+  }
+
+  // ---- Video ----------------------------------------------------------------
+  // The largest buffer that a picture of this size needs.
+  static memory({dim},width,height,half) {
+    return Math.ceil(width/64)*Math.ceil(height/64)*4096*3*dim*(half?2:4);
+  }
+  // Both textures stay the same until the next size, so keep the bindings.
+  connect(source,dest) {
+    const group=(pipeline,...list)=>this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
+      entries:list.map((r,binding)=>({binding,resource:r instanceof GPUBuffer?{buffer:r}:r}))});
+    this.first=group(this.taking,source,this.input);
+    this.final=group(this.giving,...this.last,source,dest);
+  }
+  // Records into an open compute pass. from and to choose steps, for the test run.
+  record(pass,from=0,to=this.steps.length+2) {
+    const all=[[this.taking,this.first],...this.steps,[this.giving,this.final]];
+    for(const [pipeline,group] of all.slice(from,to)){
+      pass.setPipeline(pipeline);pass.setBindGroup(0,group);
+      pass.dispatchWorkgroups(this.width/8,this.height/8);
+    }
   }
 
   // values: tile x tile x 4 floats. Returns the RGBA bytes of the doubled tile.
@@ -270,6 +325,7 @@ globalThis.FrameRefineTransformer = class FrameRefineTransformer {
     this.closed=true;
     for(const b of this.buffers)b.destroy();
     this.result?.destroy();
-    this.device.destroy();
+    // A video shares the device with its engine.
+    if(!this.live)this.device.destroy();
   }
 };

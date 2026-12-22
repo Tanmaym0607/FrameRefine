@@ -21,7 +21,7 @@ globalThis.FrameRefineIndicator = class {
       'text-shadow:0 1px 2px black,0 0 3px black;margin:0;padding:0;border:0;direction:ltr;';
   }
   // rates: {fps, rendered, generating}, measured once a second.
-  update(settings,level,rates,cropX=0,cropY=0){
+  update(settings,level,rates,cropX=0,cropY=0,transformer=false){
     const {badge,canvas,counter}=this;
     const width=(canvas.clientWidth||canvas.width)-2*cropX;
     const small=width<130 || (canvas.clientHeight||canvas.height)<72;
@@ -32,7 +32,7 @@ globalThis.FrameRefineIndicator = class {
     }
     const parts=[],lsfg=settings.fgEngine==='lsfg';
     if(settings.indicator && settings.upscale!==false)
-      parts.push((settings.mode==='adaptive'?'Auto · ':'')+['Eco','Balanced','Quality','Aggressive','Experimental'][level]);
+      parts.push((settings.mode==='adaptive'?'Auto · ':'')+['Eco','Balanced','Quality','Aggressive','Experimental'][level]+(transformer?' · Transformer':''));
     if((settings.fgIndicator??settings.indicator) && settings.frames!==1)
       parts.push(lsfg?(settings.lsfgActive?'LSFG 4.0':'LSFG waiting'):
         !rates?'FG':rates.generating?'FG '+Math.round(10*rates.rendered/rates.fps)/10+'×':'FG idle');

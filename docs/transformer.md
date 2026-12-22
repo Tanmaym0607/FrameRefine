@@ -1,6 +1,6 @@
-# Experimental image transformer
+# Transformer
 
-A second image upscaler next to the FSRCNNX network. It sees more of the picture and rebuilds detail the network cannot. Status: experimental, still images only.
+A second image upscaler next to the FSRCNNX network. It sees more of the picture and rebuilds detail the network cannot. It works on still images, and on video where the GPU is fast enough.
 
 ## Goals
 
@@ -51,4 +51,6 @@ The report compares the model with bicubic and with the 16-channel CNN on the he
 
 ## In the app
 
-The Experimental tab has three menus: Architecture (Transformer, CNN), Model and Scale. CNN runs the existing presets. The transformer runs in its own WebGPU module and reads its weights from `%LOCALAPPDATA%\FrameRefine\transformer`. A model without weights is shown as not trained yet.
+Playback and Image processing each have an Architecture menu (CNN, Transformer) next to Model. Weights are read from `%LOCALAPPDATA%\FrameRefine\transformer\<model>.frt`.
+
+Still images go through in tiles of 192 pixels. In a video the whole frame goes through at once, on the engine's own device. Its output takes the place of the CNN's prediction, which is the luminance at twice the size, so color, HDR, split view, history and frame generation work as before. Before its first use at a new size, the model is timed on an empty picture. It is used when it takes at most 70% of a frame, or 44% with frame generation. The CNN runs until then, and whenever the transformer is not trained or too slow.

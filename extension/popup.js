@@ -10,6 +10,7 @@
   const change=(field,value)=>post('change',field,value);
   let state,dragging;
   const entries={
+    architecture:{cnn:'CNN',transformer:'Transformer'},
     mode:{off:'Off',efficient:'Efficient',balanced:'Balanced',max:'Max Quality',aggressive:'Aggressive',adaptive:'Adaptive'},
     preset:{detail:'Prioritize detail',stability:'Prioritize stability'},
     cadence:{off:'Off',adaptive:'Adaptive frame gen',fixed:'Fixed'},
@@ -17,6 +18,10 @@
     power:{ac:'Plugged in only',always:'Always allow',off:'Disabled'}
   };
   const descriptions={
+    architecture:{
+      cnn:'The built-in network. Fast enough for every video.',
+      transformer:'Your own trained models. They compare each area with its surroundings, which takes much more GPU time. When a model is not trained or too slow for a video, the CNN is used.'
+    },
     mode:{
       off:'Keep the source picture. Frame generation can stay enabled.',
       efficient:'Fast spatial reconstruction with light cleanup. Lowest GPU load.',
@@ -37,6 +42,9 @@
   const options=id=>Object.entries(entries[id]).map(([v,title])=>'<option value="'+v+'">'+title+'</option>').join('');
   const select=(id,title)=>row(id,title,'<select name="'+id+'" id="'+id+'">'+options(id)+'</select>');
   const check=(id,name)=>'<label class="check">'+name+'<input type="checkbox" id="'+id+'"></label>';
+  // Architecture and model side by side.
+  const pair=(first,second)=>'<div class="pair" id="modeRow">'+[first,second].map(([id,name])=>'<div>'+label(id,name)+'<select name="'+id+'" id="'+id+'">'+options(id)+'</select></div>').join('')+'</div>'+
+    [first,second].map(([id])=>'<p hidden class="help" id="'+id+'Help"></p>').join('');
   const slider=(id,name,min,max,step)=>row(id,name,'<input id="'+id+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'"><output id="'+id+'Pct"></output>');
   const head=(title,key,shortcut)=>'<header><h2>'+title+'</h2>'+(key?'<button id="'+key+'" title="Toggle '+title+'"><span></span> · '+shortcut+'</button>':'')+'</header>';
   const scaleButton='<button id="scale" hidden>Scale</button>';
@@ -44,7 +52,6 @@
   document.body.innerHTML=
     '<nav><button id="upscalingTab" aria-selected="true">'+(desktop?'Playback':'Upscaling')+'</button>'+
     '<button id="generationTab" aria-selected="false">'+(desktop?'Image processing':'Frame generation')+'</button>'+
-    (desktop?'<button id="experimentalTab" aria-selected="false">Experimental</button>':'')+
     '<button id="settingsTab" aria-selected="false">Settings</button>'+
     '<span class="end"><kbd>Shift + Alt + S</kbd><button id="togglePair">Pause</button>'+(desktop?'<button id="update" hidden>Restart to update</button>'+scaleButton:'')+'</span></nav>'+
     '<main id="video" data-tab="quality"><div class="status"><b id="status">Connecting…</b><span id="info"></span><button id="resume" hidden>Start FrameRefine</button>'+(desktop?'':scaleButton)+'</div>'+
@@ -53,7 +60,7 @@
     select('multiplier','Multiplier')+row('dynamicFps','Target FPS','<input type="number" placeholder="Auto" id="dynamicFps" min="1" max="1000" step="1"><button id="autoCap">Auto</button>')+
     check('fgIndicator','Show indicator')+'<p class="note" id="generationInfo"></p></article></div>'+
     '<div class="stack quality"><article>'+head('Scaling','toggleUpscale','Ctrl+Shift+X')+
-    select('mode','Type')+select('preset','Priority')+check('compare','Split preview')+slider('split','Original side',1,99,1)+check('indicator','Show indicator')+
+    (desktop?pair(['architecture','Architecture'],['mode','Model']):select('mode','Type'))+select('preset','Priority')+check('compare','Split preview')+slider('split','Original side',1,99,1)+check('indicator','Show indicator')+
     '<p id="qualityNote" class="note"></p></article></div></section></main>'+
     '<main id="options" hidden><section class="grid" id="optionCards"><div class="stack">'+
     '<article>'+head('General')+select('power','Power')+check('showFps','Show FPS (input / output)')+
@@ -67,25 +74,22 @@
     '<p id="hdrNote" class="note"></p></article></div></section>'+
     '<div class="links"><span id="connection"></span>'+(desktop?'<button id="folder">Open extension folder ↗</button>':'')+'</div>'+
     (desktop?'<details><summary>Playback details & shortcuts</summary><p class="note" id="gpu"></p><p class="note" id="shortcuts"></p></details>':'')+
-    '</main><main id="studio" hidden></main>'+(desktop?'<main id="experimental" hidden></main>':'');
+    '</main><main id="studio" hidden></main>';
   const show=(id,on)=>$(id).hidden=!on;
-  // 0: playback, 1: image processing or frame generation, 2: settings, 3: experimental
+  // 0: playback, 1: image processing or frame generation, 2: settings
   function tab(index){
-    ['upscalingTab','generationTab','settingsTab','experimentalTab'].forEach((id,i)=>$(id)?.setAttribute('aria-selected',i===index));
-    const studio=desktop && (index===1 || index===3);
-    show('video',index!==2 && !studio);show('options',index===2);show('studio',desktop && index===1);
+    ['upscalingTab','generationTab','settingsTab'].forEach((id,i)=>$(id).setAttribute('aria-selected',i===index));
+    const studio=desktop && index===1;
+    show('video',index!==2 && !studio);show('options',index===2);show('studio',studio);
     if(desktop){
-      show('experimental',index===3);
       show('togglePair',!studio);show('scale',!studio&&!!state?.scale);
       document.querySelector('kbd').hidden=studio;
-      if(index===1)window.openImageStudio(state);
-      if(index===3)window.openExperimental(state);
+      if(studio)window.openImageStudio(state);
     }else if(index!==2)$('video').dataset.tab=index?'generation':'quality';
   }
   $('upscalingTab').onclick=()=>tab(0);
   $('generationTab').onclick=()=>tab(1);
   $('settingsTab').onclick=()=>tab(2);
-  if(desktop)$('experimentalTab').onclick=()=>tab(3);
   $('scale').onclick=()=>post('scale');
   if(desktop){$('update').onclick=()=>post('update');$('checkUpdate').onclick=()=>post('checkUpdate');}
   for(const key of ['toggleFG','toggleUpscale','togglePair','folder'])if($(key))$(key).onclick=()=>post(key);
@@ -139,7 +143,7 @@
     show('settings',!!s);show('optionCards',!!s);show('resume',!s&&!desktop);
     // The desktop app owns the countdown, so it keeps running if this closes.
     const scale=s&&data.scale;
-    show('scale',!!scale && (!desktop || $('studio').hidden && $('experimental').hidden));
+    show('scale',!!scale && (!desktop || $('studio').hidden));
     if(scale){
       $('scale').textContent=scale.count?'Cancel · '+scale.count:scale.on?'Unscale':'Scale';
       $('scale').classList.toggle('on',scale.on && !scale.count);
@@ -147,7 +151,7 @@
     }
     if(!s){$('status').textContent='Disconnected';$('info').textContent='Start the desktop app.';return;}
     const fg=s.frames!==1,on=!!s.upscale||fg;
-    const fields={...s,mode:s.upscale?(s.mode==='experimental'?'aggressive':s.mode):'off',cadence:!fg?'off':s.frames===0?'adaptive':'fixed',
+    const fields={...s,architecture:s.architecture||'cnn',mode:s.upscale?(s.mode==='experimental'?'aggressive':s.mode):'off',cadence:!fg?'off':s.frames===0?'adaptive':'fixed',
       multiplier:Math.max(2,s.frames),dynamicFps:s.dynamicFps||'',showFps:s.showFps??s.indicator,fgIndicator:s.fgIndicator??s.indicator,startup:data.startup,hdrPriority:data.hdrPriority};
     for(const [key,value] of Object.entries(fields)){
       const input=$(key);if(!input||dragging===key)continue;
@@ -157,7 +161,7 @@
         if(input.type==='range')$(key+'Pct').textContent=value+'%';
       }
     }
-    for(const key of Object.keys(descriptions))if(!$(key+'Help').hidden)hint(key);
+    for(const key of Object.keys(descriptions))if($(key) && !$(key+'Help').hidden)hint(key);
     for(const [id,enabled] of [['toggleUpscale',s.upscale],['toggleFG',fg]]){
       $(id).querySelector('span').textContent=enabled?'On':'Off';
       $(id).setAttribute('aria-pressed',enabled);
@@ -167,9 +171,14 @@
     show('presetRow',s.upscale && s.mode==='max');
     show('splitRow',s.upscale && s.compare);
     show('multiplierRow',s.frames>1);show('dynamicFpsRow',s.frames===0);
-    for(const key of Object.keys(descriptions))if($(key+'Row').hidden){$(key+'Help').hidden=true;document.querySelector('[data-info="'+key+'"]').setAttribute('aria-expanded',false);}
+    for(const key of Object.keys(descriptions))if($(key+'Row')?.hidden){$(key+'Help').hidden=true;document.querySelector('[data-info="'+key+'"]').setAttribute('aria-expanded',false);}
     $('generationInfo').textContent=!fg?'Original frame rate':m?.interpolating?'Generating intermediate frames':'Built-in motion interpolation';
     $('qualityNote').textContent=s.compare&&s.upscale?s.split+'% of the picture is the original, '+(100-s.split)+'% is enhanced. Turn off Split preview to enhance everything.':descriptions.mode[fields.mode];
+    if(desktop && s.upscale && s.architecture==='transformer'){
+      const playing=m?.state==='Active' && !!m.model;
+      $('qualityNote').textContent=m?.note || (!playing?'The transformer starts with the next video.':
+        m.model.startsWith('Transformer')?m.model+' is running.':'This video is enhanced by the browser extension, which uses the CNN.');
+    }
     $('hdrNote').textContent=s.originalSdr?'Both effects pause on HDR displays.':s.nativeHdr?'Fullscreen HDR uses Windows HDR capture. SDR uses the separate RTX Video HDR path.':'Native HDR stays in the original player.';
     const active=data.enabled && m?.state==='Active';
     $('status').classList.toggle('on',!!active);
