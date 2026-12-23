@@ -130,28 +130,14 @@
     }
     // 10-bit pictures are too coarse to undo a browser's enlargement.
     const usable=()=>player?.packed?null:plan;
-    // The transformer of the chosen mode. Training replaces the files, so read
-    // them again after every change of the setting.
-    const titles={efficient:'Efficient',balanced:'Balanced',max:'Quality',aggressive:'Aggressive'};
-    let architecture='',note='',strained=0;
-    async function choose(settings){
-      const {mode}=settings,wanted=settings.architecture==='transformer' && settings.upscale!==false?mode:'';
+    // Lite is not trained yet. The full transformer is far too slow for live
+    // video and only works on files.
+    let architecture=false,note='',strained=0;
+    function choose(settings){
+      const wanted=settings.architecture==='transformer' && settings.upscale!==false;
       if(architecture===wanted)return;
-      architecture=wanted;note='';
-      engine.useTransformer(null);
-      if(!wanted)return;
-      let problem='';
-      // Adaptive takes the best one that is trained.
-      for(const name of titles[mode]?[mode]:['max','balanced','efficient']){
-        try{
-          const answer=await fetch('https://models.framerefine.local/'+name+'.frt',{cache:'no-store'});
-          if(!answer.ok)throw 0;
-          const model=FrameRefineTransformer.parse(await answer.arrayBuffer());
-          if(architecture===wanted)engine.useTransformer({id:name+'/'+Date.now(),title:titles[name],model});
-          return;
-        }catch(e){if(e instanceof Error && !(e instanceof TypeError))problem=e.message;}
-      }
-      if(architecture===wanted)note=(problem||'The '+(titles[mode]?titles[mode]+' ':'')+'transformer is not trained yet.')+' The CNN is used.';
+      architecture=wanted;
+      note=wanted?'Transformer Lite is still in training. The CNN is used.':'';
     }
     const found=()=>usable()?'Original '+plan.w+' × '+plan.h+' recovered':browser?'Original size not found':'';
     const times=[];
@@ -184,7 +170,7 @@
       drawn=key;
       engine.resetHistory();
       engine.process(source,{upscale:current.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,rate:1,captured:captured(),restore:usable(),interval,compare:current.compare,split:current.split,
-        stable:current.mode==='max' && current.preset==='stability',player,white,nativeFit:!!nativeWidth});
+        player,white,nativeFit:!!nativeWidth});
       engine.device.queue.onSubmittedWorkDone().then(()=>{
         indicator.update(current,level,null,0,0,!!engine.transforming);
         send('shown');
@@ -273,7 +259,7 @@
       count++;
       // Until the rate is known, use the path that keeps up with 60 FPS.
       engine.process(source,{fastSource:known<6 || start<fastUntil,upscale:settings.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,captured:captured(),restore:usable(),rate,interval,dynamic:settings.frames===0,compare:settings.compare,split:settings.split,
-        stable:settings.mode==='max' && settings.preset==='stability',player,white,nativeFit:!!nativeWidth});
+        player,white,nativeFit:!!nativeWidth});
       engine.device.queue.onSubmittedWorkDone().then(()=>{
         const now=performance.now();
         // The time for this picture, without the wait for the one before it.

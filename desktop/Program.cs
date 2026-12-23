@@ -40,7 +40,7 @@ static class Program
         coordinator.Power();
         using var players=new Players(coordinator);
         using var lsfg=new LsfgController(coordinator);
-        using var updater=new Updater(coordinator,()=>main.IsVisible && main.WindowState!=WindowState.Minimized,()=>app.Shutdown());
+        using var updater=new Updater(coordinator,()=>main.Working || main.IsVisible && main.WindowState!=WindowState.Minimized,()=>app.Shutdown());
         main.Track(updater);
         using var tray=new System.Windows.Forms.NotifyIcon {
             Text="FrameRefine AI Upscaler",Visible=true,

@@ -1,38 +1,39 @@
-// Local tiled inference. The PNG export contains only the finished picture.
+// Pictures and video files, processed on this PC. Nothing is saved before a place is chosen.
 window.openImageStudio=function(state){
   const $=id=>document.getElementById(id);
   if($('imageFile')){$('studio').refresh();return;}
   $('studio').innerHTML=`
     <article>
-      <div class="topline"><h2>Image processing</h2><small>Offline · PNG export</small></div>
+      <div class="topline"><h2>Image &amp; video</h2><small>Works offline · saved only where you choose</small></div>
       <div class="toolbar">
-        <button id="chooseImage">Open image</button>
-        <input type="file" accept="image/png,image/jpeg,image/webp,image/bmp" hidden id="imageFile">
-        <label>Architecture<select id="imageArchitecture"><option value="cnn">CNN</option><option value="transformer">Transformer</option></select></label>
-        <label>Model<select id="imageModel">
+        <button id="chooseImage">Open file</button>
+        <input type="file" accept="image/png,image/jpeg,image/webp,image/bmp,video/mp4,video/webm,video/quicktime,video/x-matroska,.mkv,.mov,.m4v" hidden id="imageFile">
+        <label>Architecture<select id="imageArchitecture"><option value="transformer">Transformer</option><option value="cnn">CNN</option></select></label>
+        <label id="imageModelBox">Model<select id="imageModel">
           <option value="efficient">Efficient</option><option value="balanced">Balanced</option>
           <option value="max">Quality</option><option value="aggressive">Aggressive</option>
         </select></label>
-        <button class="info" id="aboutImage" aria-label="About image model">i</button>
+        <button class="info" id="aboutImage" aria-label="About this model">i</button>
         <label>Scale<select id="imageScale"><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option></select></label>
         <button id="processImage" disabled class="primary">Upscale</button>
         <button id="saveImage" disabled>Save PNG</button>
+        <button id="convert" hidden class="primary">Convert video</button>
+        <button id="pause" hidden>Pause</button>
       </div>
       <p class="help" id="imageHelp" hidden></p>
-      <div class="links"><span id="imageStatus" role="status">Choose a PNG, JPEG, WebP or BMP image.</span>
-        <button id="weights">Load test weights</button>
-        <input type="file" hidden id="weightFile" accept=".json">
-      </div>
+      <div class="links"><span id="imageStatus" role="status">Choose a picture or a video.</span></div>
+      <div class="actions" id="frameRow" hidden><small>Preview frame</small>
+        <input aria-label="Preview frame" type="range" min="0" max="1000" value="0" id="frameAt"><small id="frameTime"></small></div>
       <progress id="progress" hidden></progress>
       <div id="viewport" class="viewport">
-        <div id="empty" class="empty"><h2>Drop an image here</h2><p class="note">Compare the original and the processed image at the same scale.</p></div>
+        <div id="empty" class="empty"><h2>Drop a picture or a video here</h2><p class="note">Compare the original and the result before you save anything.</p></div>
         <canvas tabindex="0" hidden id="picture" class="picture" aria-label="Comparison preview"></canvas>
       </div>
       <div class="actions"><small>Original</small>
         <input aria-label="Comparison divider" type="range" min="0" max="100" value="50" id="wipe" disabled>
         <small>Upscaled</small><button id="zoom" disabled>100%</button>
       </div>
-      <p class="note" id="imageNote">The divider only affects the preview. Test weights apply to their matching model only. They leave video playback unchanged.</p>
+      <p class="note" id="imageNote"></p>
     </article>`;
   const model=$('imageModel'),scale=$('imageScale'),canvas=$('picture'),box=$('viewport'),wipe=$('wipe');
   const report=text=>$('imageStatus').textContent=text;
@@ -41,36 +42,43 @@ window.openImageStudio=function(state){
     max:'FSRCNNX 16-channel reconstruction. Still images use spatial detail without temporal blending.',
     aggressive:'16-channel neural ensemble with context-based texture synthesis. At 3× and 4× it also runs a second neural stage. Inferred details can be inaccurate.'};
   const architecture=$('imageArchitecture'),transformer=()=>architecture.value==='transformer';
-  const names={efficient:'Efficient',balanced:'Balanced',max:'Quality',aggressive:'Aggressive'};
-  const learned={
-    efficient:'Smallest transformer. Stays faithful to the picture.',
-    balanced:'Compares every area with its surroundings and with similar patterns further away. Stays faithful to the picture.',
-    max:'Largest faithful transformer. Slowest.',
-    aggressive:'Rebuilds missing detail as a plausible guess. Faces and small text can come out wrong.'};
-  const footer=$('imageNote').textContent,loaded={};
-  architecture.value=state?.settings?.architecture==='transformer'?'transformer':'cnn';
-  model.value=info[state?.settings?.mode]?state.settings.mode:'aggressive';
-  let source,filename,output,custom,cancelled=false,running=false,zoom=false;
+  const learned='Your own trained Transformer. It compares every area with its surroundings and stays faithful to the original. Best quality, and by far the slowest.';
+  // There is one transformer, so only the CNN has modes.
+  const chosen=()=>transformer()?'max':model.value;
+  const loaded={};
+  model.value=info[state?.settings?.mode]?state.settings.mode:'max';
+  let source,filename,output,movie,cancelled=false,running=false,converting=false,zoom=false;
   const progress=$('progress');
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  // Let the page breathe. Timers slow down to one a second in a hidden window.
+  const lane=new MessageChannel(),turns=[];
+  lane.port1.onmessage=()=>turns.shift()();
+  const breathe=()=>new Promise(resolve=>{turns.push(resolve);lane.port2.postMessage(0);});
+  const clock=s=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s/60)%60;
+    return h?h+' h '+m+' min':m?m+' min'+(m<10?' '+s%60+' s':''):s+' s';};
   const run=$('processImage');
-  // Which transformers are trained, and how good they are.
+  // How good the transformer is, and whether it is there.
   function describe(){
-    const on=transformer(),found=loaded[model.value];
-    for(const option of model.options)
-      option.textContent=names[option.value]+(on && !loaded[option.value]?.head?' · not trained yet':'');
-    $('weights').hidden=on;
+    const on=transformer(),found=loaded.max;
+    $('imageModelBox').hidden=on;
     run.disabled=!running && (!source || on && !found?.head);
-    if(!on){$('imageNote').textContent=footer;return;}
+    run.textContent=running?'Cancel':movie?'Preview frame':'Upscale';
+    $('saveImage').hidden=!!movie;
+    $('convert').hidden=!movie || running;
+    $('convert').disabled=on && !found?.head;
+    run.classList.toggle('primary',!movie);
+    $('pause').hidden=!converting;
+    $('frameRow').hidden=!movie;
+    if(!on){$('imageNote').textContent='';return;}
     if(!found?.head){
-      $('imageNote').textContent=found?.message || 'This model is not trained yet. It appears here on its own once training has made a first version.';
+      $('imageNote').textContent=found?.message || 'The Transformer is not trained yet. It appears here on its own once training has made a first version.';
       return;
     }
     const {hours,gain={},better,data}=found.head,gains=Object.values(gain);
     const mean=gains.reduce((a,b)=>a+b,0)/Math.max(1,gains.length);
     $('imageNote').textContent=[hours!=null?'Trained for '+hours+' hours':'',
       gains.length?(mean>=0?'+':'')+mean.toFixed(2)+' dB against the CNN on pictures it has never seen':'',
-      better||model.value==='aggressive'?'':'Not better than the CNN yet',data?'Data: '+data:''].filter(Boolean).join(' · ');
+      better?'':'Not better than the CNN yet',data?'Data: '+data:''].filter(Boolean).join(' · ');
   }
   // Training replaces these files, so look again whenever the tab opens.
   async function find(name){
@@ -80,8 +88,13 @@ window.openImageStudio=function(state){
       loaded[name]=FrameRefineTransformer.parse(await answer.arrayBuffer());
     }catch(e){loaded[name]=e instanceof Error && !(e instanceof TypeError)?e:null;}
   }
-  $('studio').refresh=async()=>{await Promise.all(Object.keys(names).map(find));describe();};
-  const help=()=>{$('imageHelp').textContent=(transformer()?learned:info)[model.value];describe();};
+  $('studio').refresh=async()=>{
+    await find('max');
+    // Without a trained model there is nothing to choose.
+    if(!source && !loaded.max?.head)architecture.value='cnn';
+    describe();
+  };
+  const help=()=>{$('imageHelp').textContent=transformer()?learned:info[model.value];describe();};
   $('aboutImage').onclick=()=>{$('imageHelp').hidden=!$('imageHelp').hidden;help();};
   help();
   function layout(){
@@ -106,39 +119,55 @@ window.openImageStudio=function(state){
     }
     layout();
   }
+  const about=()=>filename+' · '+source.width+' × '+source.height+(movie?' · '+Math.round(movie.fps*100)/100+' FPS · '+clock(movie.duration):'');
   function reset(){
     output=null;wipe.disabled=$('saveImage').disabled=true;
-    if(source){draw();report(filename+' · '+source.width+' × '+source.height);}
+    if(source){draw();report(about());}
     help();
   }
   architecture.onchange=model.onchange=scale.onchange=reset;
   $('chooseImage').onclick=()=>$('imageFile').click();
   $('imageFile').onchange=e=>load(e.target.files[0]);
-  $('weights').onclick=()=>{
-    if(custom){custom=null;$('weights').textContent='Load test weights';reset();return;}
-    $('weightFile').click();
-  };
-  $('weightFile').onchange=async e=>{
-    const file=e.target.files[0];if(!file)return;
-    try{
-      if(file.size>8192)throw Error();
-      const payload=JSON.parse(await file.text());
-      if(typeof payload.data!=='string'||!/^[a-f0-9]{64}$/.test(payload.sha256))throw Error();
-      const selected=payload.mode||'aggressive';if(!Object.hasOwn(info,selected))throw Error();
-      model.value=selected;custom=payload;$('weights').textContent='Remove '+selected+' weights';reset();report('Test weights selected · verified when processing');
-    }catch{report('Choose a FrameRefine candidate-model.json file.');}
-    e.target.value='';
-  };
   async function load(file){
     if(!file||running)return;
     try{
-      if(!/^image\/(png|jpeg|webp|bmp)$/.test(file.type))throw Error('Choose a supported image.');
-      const image=await createImageBitmap(file);
-      source?.close();source=image;filename=file.name;
+      if(/^image\/(png|jpeg|webp|bmp)$/.test(file.type)){
+        const image=await createImageBitmap(file);
+        close();source=image;
+      }else if(/^video\//.test(file.type) || /\.(mp4|m4v|mov|mkv|webm)$/i.test(file.name)){
+        report('Reading the video…');
+        const next=await openMovie(file);
+        close();movie=next;source=next.first;$('frameAt').value=0;$('frameTime').textContent=clock(0);
+      }else throw Error('Choose a PNG, JPEG, WebP or BMP picture, or an MP4, MOV, MKV or WebM video.');
+      filename=file.name;
       $('empty').hidden=true;canvas.hidden=false;$('zoom').disabled=false;
       reset();
-    }catch(e){report(e.message);}
+    }catch(e){report(e.message || 'This file cannot be opened.');}
   }
+  function close(){source?.close();movie?.input.dispose();source=movie=null;}
+  async function openMovie(file){
+    const M=Mediabunny,input=new M.Input({source:new M.BlobSource(file),formats:M.ALL_FORMATS});
+    try{
+      const track=await input.getPrimaryVideoTrack().catch(()=>null);
+      if(!track)throw Error('No video was found in this file.');
+      if(await track.hasHighDynamicRange())throw Error('HDR videos cannot be converted yet. Choose an SDR video.');
+      if(!await track.canDecode())throw Error('Windows cannot play the format of this video ('+(track.codec||'unknown')+').');
+      const start=await track.getFirstTimestamp(),duration=await input.computeDuration()-start;
+      const fps=(await track.computePacketStats(100)).averagePacketRate;
+      const sink=new M.CanvasSink(track),grab=async t=>createImageBitmap((await sink.getCanvas(start+t)).canvas);
+      return {file,input,track,duration,fps,grab,first:await grab(0)};
+    }catch(e){input.dispose();throw e;}
+  }
+  let seeking=0;
+  $('frameAt').oninput=async()=>{
+    const t=$('frameAt').value/1000*Math.max(0,movie.duration-1/movie.fps),own=++seeking,from=movie;
+    $('frameTime').textContent=clock(t);
+    try{
+      const next=await from.grab(t);
+      if(own!==seeking || from!==movie || running)return next.close();
+      source.close();source=next;reset();
+    }catch{}
+  };
   box.ondragover=e=>{e.preventDefault();box.classList.add('drag');};
   box.ondragleave=()=>box.classList.remove('drag');
   box.ondrop=e=>{e.preventDefault();box.classList.remove('drag');load(e.dataTransfer.files[0]);};
@@ -154,7 +183,7 @@ window.openImageStudio=function(state){
     if(!blob){report('PNG export failed.');return;}
     const link=document.createElement('a');
     link.href=URL.createObjectURL(blob);
-    link.download=filename.replace(/\.[^.]+$/,'')+'-'+(transformer()?'transformer-':'')+model.value+'-'+scale.value+'x.png';
+    link.download=filename.replace(/\.[^.]+$/,'')+'-'+(transformer()?'transformer':model.value)+'-'+scale.value+'x.png';
     link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000);
   },'image/png');
   const surface=(w,h)=>{
@@ -165,73 +194,163 @@ window.openImageStudio=function(state){
     return [canvas,ctx];
   };
   // Doubles the picture tile by tile, twice for 3x and 4x. null when cancelled.
-  async function withTransformer(factor){
-    const engine=await FrameRefineTransformer.create(loaded[model.value]);
-    try{
-      let picture=source;
-      const passes=factor===2?1:2;
-      for(let pass=0;pass<passes;pass++){
-        const w=picture.width,h=picture.height,[small,from]=surface(w,h);
-        // Transparent pixels would bring their hidden color into the edges.
-        if(!pass){from.fillStyle='#808080';from.fillRect(0,0,w,h);}
-        from.drawImage(picture,0,0);
-        const pixels=from.getImageData(0,0,w,h).data;
-        const [large,to]=surface(w*2,h*2);
-        const finished=await engine.double(pixels,w,h,(bytes,size,edge,x,y,cw,ch)=>
-          to.putImageData(new ImageData(bytes,size,size),x-edge,y-edge,edge,edge,cw,ch),async(done,total)=>{
-          progress.max=total*passes;progress.value=done+pass*total;
-          report('Processing tile '+(done+1)+' / '+total+(passes>1?' · pass '+(pass+1)+' of 2':''));
-          await wait(0);
-          return !cancelled;
-        });
-        small.width=0;
-        if(!finished)return null;
-        picture=large;
-      }
-      if(factor!==3)return picture;
-      const [result,ctx]=surface(source.width*3,source.height*3);
-      ctx.imageSmoothingQuality='high';
-      ctx.drawImage(picture,0,0,result.width,result.height);
-      return result;
-    }finally{engine.destroy();}
+  // The result is put into width x height.
+  async function withTransformer(engine,source,width,height,step){
+    let picture=source;
+    const passes=width<=source.width*2?1:2;
+    for(let pass=0;pass<passes;pass++){
+      const w=picture.width,h=picture.height,[small,from]=surface(w,h);
+      // Transparent pixels would bring their hidden color into the edges.
+      if(!pass){from.fillStyle='#808080';from.fillRect(0,0,w,h);}
+      from.drawImage(picture,0,0);
+      const pixels=from.getImageData(0,0,w,h).data;
+      const [large,to]=surface(w*2,h*2);
+      const finished=await engine.double(pixels,w,h,(bytes,size,edge,x,y,cw,ch)=>
+        to.putImageData(new ImageData(bytes,size,size),x-edge,y-edge,edge,edge,cw,ch),async(done,total)=>{
+        step?.(done,total,pass,passes);
+        await breathe();
+        return !cancelled;
+      });
+      small.width=0;
+      if(!finished)return null;
+      if(picture!==source)picture.width=0;
+      picture=large;
+    }
+    if(picture.width===width && picture.height===height)return picture;
+    const [result,ctx]=surface(width,height);
+    ctx.imageSmoothingQuality='high';
+    ctx.drawImage(picture,0,0,width,height);
+    picture.width=0;
+    return result;
   }
+  const tiles=(done,total,pass,passes)=>{
+    progress.max=total*passes;progress.value=done+pass*total;
+    report('Processing tile '+(done+1)+' / '+total+(passes>1?' · pass '+(pass+1)+' of 2':''));
+  };
+  async function neural(engine,level,failed){
+    if(!level)return;
+    const width=level===1?8:16;
+    engine.prepareModel(width);
+    while(engine.networks[width].status==='compiling'&&!cancelled&&!failed())await wait(30);
+    if(!cancelled && engine.networks[width].status!=='ready')throw Error('Neural model unavailable.');
+  }
+  $('pause').onclick=()=>{
+    if(gate){gate();gate=null;$('pause').textContent='Pause';}
+    else{let open;hold=new Promise(resolve=>open=resolve);gate=open;$('pause').textContent='Continue';report('Paused');}
+  };
+  let gate=null,hold=null;
+  const working=on=>window.chrome?.webview?.postMessage({type:'working',value:on});
+  $('convert').onclick=async()=>{
+    if(running || !movie)return;
+    const M=Mediabunny,factor=Number(scale.value),w=await movie.track.getDisplayWidth(),h=await movie.track.getDisplayHeight();
+    // Video needs even sizes.
+    const ow=Math.floor(w*factor/2)*2,oh=Math.floor(h*factor/2)*2,learnt=transformer(),level=FrameRefineEngine.levelFor(chosen(),3);
+    const bitrate=Math.round(Math.min(150e6,Math.max(6e6,ow*oh*movie.fps*.1)));
+    let handle;
+    try{
+      handle=await showSaveFilePicker({id:'framerefine-video',startIn:'videos',suggestedName:movie.file.name.replace(/\.[^.]+$/,'')+'-'+factor+'x.mp4',
+        types:[{description:'MP4 video',accept:{'video/mp4':['.mp4']}}]});
+    }catch(e){if(e.name!=='AbortError')report(e.message);return;}
+    cancelled=false;running=converting=true;gate=hold=null;$('pause').textContent='Pause';
+    const controls=[architecture,model,scale,$('chooseImage'),$('frameAt')];
+    controls.forEach(el=>el.disabled=true);
+    describe();progress.hidden=false;progress.max=1;progress.value=0;report('Preparing…');working(true);
+    let engine,texture,error,conversion,writer,input,saved=false;
+    try{
+      const codec=await M.getFirstEncodableVideoCodec(ow*oh<=4096*2304?['avc','hevc','av1','vp9']:['hevc','av1','vp9'],{width:ow,height:oh,quality:new M.Quality(bitrate)});
+      if(!codec)throw Error('This PC cannot write a video of '+ow+' × '+oh+'. Choose a smaller scale.');
+      const gpu=document.createElement('canvas'),lost=()=>error;
+      if(learnt)engine=await FrameRefineTransformer.create(loaded.max);
+      else{
+        engine=await FrameRefineEngine.create(gpu,false,reason=>error=reason);
+        const limit=engine.device.limits.maxTextureDimension2D;
+        if(Math.max(ow,oh)>limit)throw Error('The graphics card cannot make pictures larger than '+limit+' pixels. Choose a smaller scale.');
+        await neural(engine,level,lost);
+        texture=engine.device.createTexture({size:[w,h],format:'rgba8unorm',
+          usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
+      }
+      if(cancelled)return;
+      const [flat,ctx]=surface(w,h),player=texture && {view:texture.createView()};
+      const total=Math.max(1,Math.round(movie.duration*movie.fps));
+      let done=0,spent=0;
+      input=new M.Input({source:new M.BlobSource(movie.file),formats:M.ALL_FORMATS});
+      // Only a finished video is put into the file. Until then it can be thrown away.
+      writer=await handle.createWritable();
+      const output=new M.Output({format:new M.Mp4OutputFormat({fastStart:false}),target:new M.StreamTarget(new WritableStream({write:part=>writer.write(part)}),{chunked:true})});
+      conversion=await M.Conversion.init({input,output,showWarnings:false,
+        video:{codec,bitrate,forceTranscode:true,alpha:'discard',processedWidth:ow,processedHeight:oh,allowRotationMetadata:false,process:async sample=>{
+          if(hold){await hold;hold=null;}
+          if(cancelled)return null;
+          if(error)throw Error(error);
+          const began=performance.now(),{timestamp,duration}=sample;
+          ctx.clearRect(0,0,w,h);sample.draw(ctx,0,0,w,h);
+          let made;
+          if(learnt)made=await withTransformer(engine,flat,ow,oh);
+          else{
+            engine.device.queue.copyExternalImageToTexture({source:flat},{texture},[w,h]);
+            engine.process({videoWidth:w,videoHeight:h},{level,effort:2,player,ow,oh,upscale:true,interval:40,rate:1,compare:false});
+            made=gpu;
+          }
+          if(!made)return null;
+          // Copy at once. The picture of a GPU canvas is gone after this turn.
+          const frame=new VideoFrame(made,{timestamp:Math.round(timestamp*1e6),duration:Math.round(duration*1e6),alpha:'discard'});
+          if(learnt)made.width=0;else await engine.device.queue.onSubmittedWorkDone();
+          spent+=performance.now()-began;done++;
+          progress.value=done/total;
+          if(!hold)report('Frame '+done+' of about '+total+' · '+(1000*done/spent).toFixed(1)+' FPS'+(done>4?' · '+clock(spent/done*Math.max(0,total-done)/1000)+' left':''));
+          return new M.VideoSample(frame);
+        }}});
+      const dropped=conversion.discardedTracks.filter(t=>t.track.type==='audio' || t.track.isAudioTrack?.());
+      if(!conversion.isValid)throw Error('This video cannot be converted.');
+      await conversion.execute();
+      if(cancelled)return;
+      await writer.close();
+      saved=true;progress.value=1;
+      report('Saved '+handle.name+' · '+ow+' × '+oh+' · '+done+' frames in '+clock(spent/1000)+(dropped.length?' · the sound could not be copied':''));
+    }catch(e){if(!cancelled)report(e.message||'Converting failed.');}
+    finally{
+      // An unfinished file is thrown away.
+      if(!saved){
+        await conversion?.cancel?.().catch(()=>{});
+        await writer?.abort?.().catch(()=>{});
+        // Windows made an empty file when the place was chosen.
+        try{if(!(await handle.getFile()).size)await handle.remove();}catch{}
+      }
+      input?.dispose();texture?.destroy();engine?.destroy();working(false);
+      controls.forEach(el=>el.disabled=false);
+      running=converting=false;progress.hidden=true;describe();
+      if(cancelled)report('Cancelled. Nothing was saved.');
+    }
+  };
   run.onclick=async()=>{
-    if(running){cancelled=true;return;}
-    cancelled=false;running=true;run.textContent='Cancel';
-    const controls=[architecture,model,scale,$('chooseImage'),$('weights')];
+    if(running){cancelled=true;gate?.();gate=null;return;}
+    cancelled=false;running=true;describe();
+    const began=performance.now(),controls=[architecture,model,scale,$('chooseImage'),$('frameAt')];
     controls.forEach(el=>el.disabled=true);
     reset();progress.hidden=false;progress.value=0;
     let engine,texture,error;
     try{
-      const factor=Number(scale.value),level=FrameRefineEngine.levelFor(model.value,3);
+      const factor=Number(scale.value),level=FrameRefineEngine.levelFor(chosen(),3);
       const w=source.width,h=source.height,peak=transformer() && factor===3?4:factor;
       if(Math.max(w,h)*peak>32767||w*h*peak*peak>90000000)throw Error('Output exceeds the canvas limit. Choose a smaller scale or crop the input.');
       const gpu=document.createElement('canvas');
       report('Preparing GPU…');
       if(transformer()){
-        const result=await withTransformer(factor);
+        engine=await FrameRefineTransformer.create(loaded.max);
+        const result=await withTransformer(engine,source,w*factor,h*factor,tiles);
         if(!result || cancelled)return;
         const ctx=result.getContext('2d');
         ctx.globalCompositeOperation='destination-in';
         ctx.drawImage(source,0,0,result.width,result.height);
         ctx.globalCompositeOperation='source-over';
         output=result;wipe.disabled=$('saveImage').disabled=false;draw();
-        report(w+' × '+h+' → '+result.width+' × '+result.height+' · Transformer '+names[model.value]);
+        report(w+' × '+h+' → '+result.width+' × '+result.height+' · Transformer'+(movie?' · the whole video takes about '+clock((performance.now()-began)/1000*movie.duration*movie.fps):''));
         return;
       }
       engine=await FrameRefineEngine.create(gpu,false,reason=>error=reason);
-      if(level){
-        const width=level===1?8:16;
-        engine.prepareModel(width);
-        while(engine.networks[width].status==='compiling'&&!cancelled&&!error)await wait(30);
-        if(cancelled)return;
-        if(engine.networks[width].status!=='ready')throw Error('Neural model unavailable.');
-      }
-      const trial=!!custom && (custom.mode||'aggressive')===model.value;
-      if(trial || (level===3 && live)){
-        await engine.setResidual(trial?custom:live);
-        if(!engine.refiner)throw Error('Weights failed verification. Remove test weights and try again.');
-      }
+      await neural(engine,level,()=>error);
+      if(cancelled)return;
+      if(level===3 && live)await engine.setResidual(live);
       const result=document.createElement('canvas');
       result.width=w*factor;result.height=h*factor;
       const ctx=result.getContext('2d');
@@ -251,25 +370,25 @@ window.openImageStudio=function(state){
         const x=i*span,y=j*span,sx=Math.max(0,Math.min(w-tw,x-pad)),sy=Math.max(0,Math.min(h-th,y-pad));
         d.queue.copyExternalImageToTexture({source,origin:[sx,sy]},{texture},[tw,th]);
         engine.resetHistory();
-        engine.process({videoWidth:tw,videoHeight:th},{level,effort:2,player,ow:tw*factor,oh:th*factor,upscale:true,trial:!!trial,interval:40,rate:1,compare:false});
+        engine.process({videoWidth:tw,videoHeight:th},{level,effort:2,player,ow:tw*factor,oh:th*factor,upscale:true,interval:40,rate:1,compare:false});
         const cw=Math.min(span,w-x)*factor,ch=Math.min(span,h-y)*factor;
         ctx.drawImage(gpu,(x-sx)*factor,(y-sy)*factor,cw,ch,x*factor,y*factor,cw,ch);
         await d.queue.onSubmittedWorkDone();
         progress.value++;
         report('Processing tile '+progress.value+' / '+progress.max);
-        if(i%3===0)await wait(0);
+        if(i%3===0)await breathe();
       }
       if(error)throw Error(error);
       if(cancelled)return;
       ctx.globalCompositeOperation='destination-in';
       ctx.drawImage(source,0,0,result.width,result.height);
       output=result;wipe.disabled=$('saveImage').disabled=false;draw();
-      report(w+' × '+h+' → '+result.width+' × '+result.height+' · '+engine.modelName+(trial?' · test weights':''));
+      report(w+' × '+h+' → '+result.width+' × '+result.height+' · '+engine.modelName);
     }catch(e){report(e.message||'Processing failed.');}
     finally{
       texture?.destroy();engine?.destroy();
       controls.forEach(el=>el.disabled=false);
-      running=false;progress.hidden=true;run.textContent='Upscale';describe();
+      running=false;progress.hidden=true;describe();
       if(cancelled)report('Cancelled');
     }
   };

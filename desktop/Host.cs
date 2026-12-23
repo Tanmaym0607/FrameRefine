@@ -67,8 +67,8 @@ static class Bridge
             // One switch used to control the preset and the frame rate together.
             if(value!=null && !text.Contains("\"showFps\"",StringComparison.Ordinal))
                 value=value with{ShowFps=value.Indicator,FgIndicator=value.Indicator};
-            // The external engine and the experimental preset are no longer offered.
-            if(value?.Valid==true) return value with{FgEngine="builtin",Mode=value.Mode=="experimental"?"aggressive":value.Mode};
+            // These choices are no longer offered.
+            if(value?.Valid==true) return value with{FgEngine="builtin",OriginalSdr=false,Preset="detail",Mode=value.Mode=="experimental"?"aggressive":value.Mode};
         } catch(Exception e) when(e is IOException or JsonException or UnauthorizedAccessException) {}
         return new();
     }
@@ -271,12 +271,10 @@ sealed class Coordinator
             "upscale"=>s with { Upscale=value.GetBoolean() },
             "mode"=>s with { Mode=value.GetString()!, Upscale=true },
             "architecture"=>s with { Architecture=value.GetString()! },
-            "preset"=>s with { Preset=value.GetString()! },
             "power"=>s with { Power=value.GetString()! },
             "frames"=>s with { Frames=value.GetInt32() },
             "fgEngine"=>s with { FgEngine=value.GetString()! },
             "nativeHdr"=>s with { NativeHdr=value.GetBoolean() },
-            "originalSdr"=>s with { OriginalSdr=value.GetBoolean() },
             "flowScale"=>s with { FlowScale=value.GetInt32() },
             "players"=>s with { Players=value.GetBoolean() },
             "captureApi"=>s with { CaptureApi=value.GetInt32() },

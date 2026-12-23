@@ -488,7 +488,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   }
 
   process(video, opts) {
-    const {ow,oh,level,interval,rate,compare,stable}=opts;
+    const {ow,oh,level,interval,rate,compare}=opts;
     const w=video.videoWidth, h=video.videoHeight;
     if (Math.max(w,h,ow,oh)>this.device.limits.maxTextureDimension2D)
       throw Error('Player exceeds GPU limits');
@@ -524,9 +524,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     if (this.canvas.height!==height) this.canvas.height=height;
     const d=this.device;
     const external=opts.player || d.importExternalTexture({source:video,colorSpace:this.hdr?'display-p3':'srgb'});
-    const temporal=level===0?0:level===1?.19:aggressive?.26:stable?.46:.24;
-    const sharpness=level===0?.26:level===1?.32:aggressive?(model||transformer?.57:.72):stable?.24:.64;
-    const cleanup=(h<=360?.65:h<=720?.4:.23)*(level===0?.7:aggressive?.38:level===2&&!stable?.81:1);
+    const temporal=level===0?0:level===1?.19:aggressive?.26:.24;
+    const sharpness=level===0?.26:level===1?.32:aggressive?(model||transformer?.57:.72):.64;
+    const cleanup=(h<=360?.65:h<=720?.4:.23)*(level===0?.7:aggressive?.38:level===2?.81:1);
     // The first frame only fills the motion pictures.
     const wants=this.allowed(rate)>1.05;
     if(rate>1.05)this.prepareMotion(width,height);

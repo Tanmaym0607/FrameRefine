@@ -8,34 +8,31 @@
   const port=desktop?window.chrome?.webview:chrome.runtime.connect({name:'popup'});
   const post=(type,field,value)=>port?.postMessage({type,field,value});
   const change=(field,value)=>post('change',field,value);
-  let state,dragging;
+  let state,dragging,fixed='max',lite=false;
   const entries={
-    architecture:{cnn:'CNN',transformer:'Transformer'},
-    mode:{off:'Off',efficient:'Efficient',balanced:'Balanced',max:'Quality',aggressive:'Aggressive',adaptive:'Adaptive'},
-    preset:{detail:'Prioritize detail',stability:'Prioritize stability'},
+    architecture:{adaptive:'Adaptive',lite:'Transformer Lite',cnn:'CNN'},
+    mode:{efficient:'Efficient',balanced:'Balanced',max:'Quality',aggressive:'Aggressive'},
     cadence:{off:'Off',adaptive:'Adaptive frame gen',fixed:'Fixed'},
     multiplier:{2:'2×',3:'3×',4:'4×',5:'5×',6:'6×'},
     power:{ac:'Plugged in only',always:'Always allow',off:'Disabled'}
   };
   const descriptions={
     architecture:{
-      cnn:'The built-in network. Fast enough for every video.',
-      transformer:'Your own trained models. They compare each area with its surroundings, which takes much more GPU time. When a model is not trained or too slow for a video, the CNN is used.'
+      adaptive:'Uses the best picture your PC can keep up with, and steps down when the GPU gets busy.',
+      lite:'The small model for live video, taught by your own Transformer. The CNN takes over when it is too slow.',
+      cnn:'The built-in network. You choose the mode, and it stays on it.'
     },
     mode:{
-      off:'Keep the source picture. Frame generation can stay enabled.',
       efficient:'Fast spatial reconstruction with light cleanup. Lowest GPU load.',
       balanced:'An eight-channel neural network restores luminance detail when enlarging a source.',
-      max:'16-channel reconstruction with a choice of texture detail or temporal stability.',
-      aggressive:'Combines neural predictions, corrects luminance and synthesizes fine texture using nearby patterns. Detail can be invented, particularly around text.',
-      adaptive:'Automatically switches between Efficient, Balanced, Quality and Aggressive according to GPU time. Fixed presets stay locked.'
+      max:'16-channel reconstruction. Larger network with crisp edges and fine texture.',
+      aggressive:'Combines neural predictions, corrects luminance and synthesizes fine texture using nearby patterns. Detail can be invented, particularly around text.'
     },
     cadence:{
       off:'Play at the original frame rate. Scaling can stay on.',
       adaptive:'Adds as many frames as it takes to reach the target FPS. Auto follows the display refresh rate.',
       fixed:'Multiplies the frame rate of the video. The actual rate depends on your display and GPU.'
-    },
-    preset:{detail:'Emphasize edges and fine texture.',stability:'Blend more motion-aligned history to reduce shimmer.'}
+    }
   };
   const label=(id,name)=>'<span class="caption"><label for="'+id+'">'+name+'</label>'+(descriptions[id]?'<button class="info" aria-expanded="false" data-info="'+id+'" aria-label="About '+name+'">i</button>':'')+'</span>';
   const row=(id,name,control)=>'<div class="row" id="'+id+'Row">'+label(id,name)+'<div class="control">'+control+'</div></div><p hidden class="help" id="'+id+'Help"></p>';
@@ -43,7 +40,7 @@
   const select=(id,title)=>row(id,title,'<select name="'+id+'" id="'+id+'">'+options(id)+'</select>');
   const check=(id,name)=>'<label class="check">'+name+'<input type="checkbox" id="'+id+'"></label>';
   // Architecture and model side by side.
-  const pair=(first,second)=>'<div class="pair" id="modeRow">'+[first,second].map(([id,name])=>'<div>'+label(id,name)+'<select name="'+id+'" id="'+id+'">'+options(id)+'</select></div>').join('')+'</div>'+
+  const pair=(first,second)=>'<div class="pair">'+[first,second].map(([id,name])=>'<div id="'+id+'Row">'+label(id,name)+'<select name="'+id+'" id="'+id+'">'+options(id)+'</select></div>').join('')+'</div>'+
     [first,second].map(([id])=>'<p hidden class="help" id="'+id+'Help"></p>').join('');
   const slider=(id,name,min,max,step)=>row(id,name,'<input id="'+id+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'"><output id="'+id+'Pct"></output>');
   const head=(title,key,shortcut)=>'<header><h2>'+title+'</h2>'+(key?'<button id="'+key+'" title="Toggle '+title+'"><span></span> · '+shortcut+'</button>':'')+'</header>';
@@ -51,7 +48,7 @@
   if(!desktop)document.body.classList.add('popup');
   document.body.innerHTML=
     '<nav><button id="upscalingTab" aria-selected="true">'+(desktop?'Playback':'Upscaling')+'</button>'+
-    '<button id="generationTab" aria-selected="false">'+(desktop?'Image processing':'Frame generation')+'</button>'+
+    '<button id="generationTab" aria-selected="false">'+(desktop?'Image & video':'Frame generation')+'</button>'+
     '<button id="settingsTab" aria-selected="false">Settings</button>'+
     '<span class="end"><kbd>Shift + Alt + S</kbd><button id="togglePair">Pause</button>'+(desktop?'<button id="update" hidden>Restart to update</button>'+scaleButton:'')+'</span></nav>'+
     '<main id="video" data-tab="quality"><div class="status"><b id="status">Connecting…</b><span id="info"></span><button id="resume" hidden>Start FrameRefine</button>'+(desktop?'':scaleButton)+'</div>'+
@@ -60,7 +57,7 @@
     select('multiplier','Multiplier')+row('dynamicFps','Target FPS','<input type="number" placeholder="Auto" id="dynamicFps" min="1" max="1000" step="1"><button id="autoCap">Auto</button>')+
     check('fgIndicator','Show indicator')+'<p class="note" id="generationInfo"></p></article></div>'+
     '<div class="stack quality"><article>'+head('Scaling','toggleUpscale','Ctrl+Shift+X')+
-    (desktop?pair(['architecture','Architecture'],['mode','Model']):select('mode','Type'))+select('preset','Priority')+check('compare','Split preview')+slider('split','Original side',1,99,1)+check('indicator','Show indicator')+
+    pair(['architecture','Architecture'],['mode','Model'])+check('compare','Split preview')+slider('split','Original side',1,99,1)+check('indicator','Show indicator')+
     '<p id="qualityNote" class="note"></p></article></div></section></main>'+
     '<main id="options" hidden><section class="grid" id="optionCards"><div class="stack">'+
     '<article>'+head('General')+select('power','Power')+check('showFps','Show FPS (input / output)')+
@@ -70,13 +67,13 @@
     '<div id="updateProgress" hidden><i></i></div><p class="note" id="updateNote" role="status"></p></article>':'')+'</div>'+
     '<div class="stack"><article>'+head('Video sources')+
     (desktop?check('players','Enhance players and browsers without the extension'):check('hdrPriority','RTX Video HDR compatibility'))+
-    check('nativeHdr','Upscale native HDR in fullscreen')+check('originalSdr','Original video on HDR displays')+
+    check('nativeHdr','Upscale native HDR in fullscreen')+
     '<p id="hdrNote" class="note"></p></article></div></section>'+
     '<div class="links"><span id="connection"></span>'+(desktop?'<button id="folder">Open extension folder ↗</button>':'')+'</div>'+
     (desktop?'<details><summary>Playback details & shortcuts</summary><p class="note" id="gpu"></p><p class="note" id="shortcuts"></p></details>':'')+
     '</main><main id="studio" hidden></main>';
   const show=(id,on)=>$(id).hidden=!on;
-  // 0: playback, 1: image processing or frame generation, 2: settings
+  // 0: playback, 1: image and video files or frame generation, 2: settings
   function tab(index){
     ['upscalingTab','generationTab','settingsTab'].forEach((id,i)=>$(id).setAttribute('aria-selected',i===index));
     const studio=desktop && index===1;
@@ -87,6 +84,10 @@
       if(studio)window.openImageStudio(state);
     }else if(index!==2)$('video').dataset.tab=index?'generation':'quality';
   }
+  // Lite can be chosen once it is trained.
+  const option=$('architecture').querySelector('[value=lite]');
+  const offer=()=>{option.disabled=!lite;option.textContent='Transformer Lite'+(lite?'':' · in training');};
+  offer();
   $('upscalingTab').onclick=()=>tab(0);
   $('generationTab').onclick=()=>tab(1);
   $('settingsTab').onclick=()=>tab(2);
@@ -119,7 +120,11 @@
     el.onchange=()=>{
       if(!el.reportValidity())return;
       const v=el.type==='checkbox'?el.checked:el.value;
-      if(id==='mode' && v==='off')change('upscale',false);
+      if(id==='architecture'){
+        // Adaptive is a mode of the host. Lite steps down through it as well.
+        change('architecture',v==='lite'?'transformer':'cnn');
+        change('mode',v!=='cnn'?'adaptive':fixed);
+      }
       else if(id==='cadence')change('frames',v==='off'?1:v==='adaptive'?0:Math.max(2,state.settings.lastFrames||2));
       else if(id==='multiplier')change('frames',+v);
       else if(id==='startup'||id==='hdrPriority')post(id,null,v);
@@ -151,7 +156,11 @@
     }
     if(!s){$('status').textContent='Disconnected';$('info').textContent='Start the desktop app.';return;}
     const fg=s.frames!==1,on=!!s.upscale||fg;
-    const fields={...s,architecture:s.architecture||'cnn',mode:s.upscale?(s.mode==='experimental'?'aggressive':s.mode):'off',cadence:!fg?'off':s.frames===0?'adaptive':'fixed',
+    // Until Lite is trained, show what really runs.
+    const architecture=s.architecture==='transformer' && lite?'lite':s.mode==='adaptive'?'adaptive':'cnn';
+    if(s.mode!=='adaptive')fixed=s.mode==='experimental'?'aggressive':s.mode;
+    show('modeRow',architecture==='cnn');
+    const fields={...s,architecture,mode:fixed,cadence:!fg?'off':s.frames===0?'adaptive':'fixed',
       multiplier:Math.max(2,s.frames),dynamicFps:s.dynamicFps||'',showFps:s.showFps??s.indicator,fgIndicator:s.fgIndicator??s.indicator,startup:data.startup,hdrPriority:data.hdrPriority};
     for(const [key,value] of Object.entries(fields)){
       const input=$(key);if(!input||dragging===key)continue;
@@ -168,18 +177,17 @@
     }
     $('togglePair').disabled=!on;
     $('togglePair').textContent=s.suspended?'Resume':'Pause';
-    show('presetRow',s.upscale && s.mode==='max');
     show('splitRow',s.upscale && s.compare);
     show('multiplierRow',s.frames>1);show('dynamicFpsRow',s.frames===0);
     for(const key of Object.keys(descriptions))if($(key+'Row')?.hidden){$(key+'Help').hidden=true;document.querySelector('[data-info="'+key+'"]').setAttribute('aria-expanded',false);}
     $('generationInfo').textContent=!fg?'Original frame rate':m?.interpolating?'Generating intermediate frames':'Built-in motion interpolation';
-    $('qualityNote').textContent=s.compare&&s.upscale?s.split+'% of the picture is the original, '+(100-s.split)+'% is enhanced. Turn off Split preview to enhance everything.':descriptions.mode[fields.mode];
-    if(desktop && s.upscale && s.architecture==='transformer'){
+    $('qualityNote').textContent=s.compare&&s.upscale?s.split+'% of the picture is the original, '+(100-s.split)+'% is enhanced. Turn off Split preview to enhance everything.':architecture==='cnn'?descriptions.mode[fixed]:descriptions.architecture[architecture];
+    if(desktop && s.upscale && architecture==='lite'){
       const playing=m?.state==='Active' && !!m.model;
-      $('qualityNote').textContent=m?.note || (!playing?'The transformer starts with the next video.':
+      $('qualityNote').textContent=m?.note || (!playing?'Lite starts with the next video.':
         m.model.startsWith('Transformer')?m.model+' is running.':'This video is enhanced by the browser extension, which uses the CNN.');
     }
-    $('hdrNote').textContent=s.originalSdr?'Both effects pause on HDR displays.':s.nativeHdr?'Fullscreen HDR uses Windows HDR capture. SDR uses the separate RTX Video HDR path.':'Native HDR stays in the original player.';
+    $('hdrNote').textContent=s.nativeHdr?'Fullscreen HDR uses Windows HDR capture. SDR uses the separate RTX Video HDR path.':'Native HDR stays in the original player.';
     const active=data.enabled && m?.state==='Active';
     $('status').classList.toggle('on',!!active);
     $('status').textContent=s.suspended?'Paused':!data.enabled?'Inactive':m?.state||'Ready';

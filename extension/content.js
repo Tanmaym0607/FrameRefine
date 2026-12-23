@@ -476,8 +476,7 @@
       }
       s.stillKey=key;s.shownSplit=split;
       engine.resetHistory();
-      engine.process(v,{upscale:settings.upscale,ow:s.ow,oh:s.oh,plane:s.plane,level,interval:s.interval,rate:1,compare:settings.compare,split,
-        stable:level===2 && settings.preset==='stability'});
+      engine.process(v,{upscale:settings.upscale,ow:s.ow,oh:s.oh,plane:s.plane,level,interval:s.interval,rate:1,compare:settings.compare,split});
       engine.device.queue.onSubmittedWorkDone().then(()=>{
         if(s.closed || !v.paused || s.stillKey!==key)return;
         if(!s.output)revealSurface(s);
@@ -629,7 +628,7 @@
           } else {
             const start=performance.now(),generation=s.generation;
             engine.process(v,{upscale:settings.upscale,ow:s.ow,oh:s.oh,plane:s.plane,level,effort:s.effort,interval:pace,fastSource:now<s.fastUntil,rate,dynamic:settings.frames===0,
-              compare:settings.compare,split:s.indicator?.next??settings.split,stable:settings.mode==='max' && settings.preset==='stability'});
+              compare:settings.compare,split:s.indicator?.next??settings.split});
             if(s.layout!==engine.allocation){
               s.layout=engine.allocation;s.warm=true;s.ms=0;s.overloaded=s.badDecode=0;
             }

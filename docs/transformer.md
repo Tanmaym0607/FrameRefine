@@ -10,7 +10,7 @@ A second image upscaler next to the FSRCNNX network. It sees more of the picture
 
 Not goals: live video, replacing the CNN, training on compressed video as if it were perfect.
 
-The CNN, its presets, the video renderer and the Image processing tab stay as they are.
+The CNN, its presets, the video renderer and the Image & video tab stay as they are.
 
 ## Approaches
 
@@ -51,6 +51,6 @@ The report compares the model with bicubic and with the 16-channel CNN on the he
 
 ## In the app
 
-Playback and Image processing each have an Architecture menu (CNN, Transformer) next to Model. Weights are read from `%LOCALAPPDATA%\FrameRefine\transformer\<model>.frt`.
+The Image & video tab offers the full transformer for pictures and video files. Live video offers Adaptive, Transformer Lite once it is trained, and CNN. Weights are read from `%LOCALAPPDATA%\FrameRefine\transformer\<model>.frt`.
 
 Still images go through in tiles of 192 pixels. In a video the whole frame goes through at once, on the engine's own device. Its output takes the place of the CNN's prediction, which is the luminance at twice the size, so color, HDR, split view, history and frame generation work as before. Before its first use at a new size, the model is timed on an empty picture. It is used when it takes at most 70% of a frame, or 44% with frame generation. The CNN runs until then, and whenever the transformer is not trained or too slow.

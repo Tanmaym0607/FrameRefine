@@ -26,3 +26,4 @@ SOFTWARE.
 
 For Microsoft WebView2 see the WebView2 license and notice files.
 For FSRCNNX see extension/models/NOTICE.txt.
+For Mediabunny, which reads and writes video files, see extension/mediabunny-LICENSE.txt (MPL-2.0, source: https://github.com/Vanilagy/mediabunny).

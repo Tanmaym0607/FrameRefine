@@ -26,11 +26,13 @@ With **Update automatically** on, FrameRefine asks GitHub every 30 minutes wheth
 
 An update replaces the program's own files. Other files and folders in the install folder stay. The replaced files are kept in `%LOCALAPPDATA%\FrameRefine\updates\previous`, and `update.log` next to it records each update. If anything fails, the old files go back. The installer is not signed, so an update is as trustworthy as the GitHub account that publishes it.
 
-## Architecture: CNN or Transformer
+## Architecture: Adaptive, Transformer Lite or CNN
 
-**Playback** and **Image processing** have two menus side by side. **Architecture** switches between the built-in CNN and the transformer. **Model** picks Efficient, Balanced, Quality or Aggressive.
+**Playback** has one **Architecture** menu. **Adaptive** picks what the PC can keep up with. **Transformer Lite** is a small model for live video. It cannot be chosen until its training is finished. **CNN** opens a second menu with Efficient, Balanced, Quality and Aggressive.
 
-The app contains no transformer weights. They are trained on the user's own PC and read from `%LOCALAPPDATA%\FrameRefine\transformer`. In a video, the transformer runs only when that model is trained and fast enough for the size and frame rate. Otherwise the CNN keeps running, and the Scaling card says why. Videos enhanced by the browser extension always use the CNN. The design is in `docs/transformer.md`.
+**Image & video** works on files. It offers the full **Transformer**, which has no modes, and the CNN with its four modes. Videos are converted to MP4 at 2×–4× with the original sound. The place is chosen before anything is written, an unfinished file is deleted, and a conversion can be paused. HDR videos are not supported yet.
+
+The app contains no transformer weights. They are trained on the user's own PC and read from `%LOCALAPPDATA%\FrameRefine\transformer`. The full transformer is used for files only. Live video uses the CNN for now. The design is in `docs/transformer.md`.
 
 ## Playback controls
 
@@ -42,7 +44,7 @@ Frame generation has two types. **Adaptive frame gen** adds as many frames as it
 
 Aggressive now includes the former Experimental texture synthesis with reduced strength. It can invent fine patterns. Use Quality for more conservative processing.
 
-Turn on Split preview and drag the divider on browser video, with or without the extension, or use the Original side slider. The desktop Image processing tab runs tiled 2×–4× processing, loads trial model files independently of playback and saves PNGs.
+Turn on Split preview and drag the divider on browser video, with or without the extension, or use the Original side slider. The desktop Image & video tab saves pictures as PNG and videos as MP4.
 
 The browser renderer preserves the source resolution even when the player is smaller. **Source → Render** reports texture dimensions, while **Player** reports the on-screen video area. A larger render still has to fit within the player. For fast HD sources, Aggressive keeps the 16-channel network and the temporal and detail passes, and omits the mirrored second inference at frame intervals below 22 ms.
 

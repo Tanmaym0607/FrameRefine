@@ -23,6 +23,9 @@ public partial class Dashboard: Window
     bool ready;
     string gpu="—",last="";
     internal string? PreviewFile;
+    internal bool Working {get;private set;}
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern uint SetThreadExecutionState(uint state);
     internal Updater? Updates;
     internal void Track(Updater updater){Updates=updater;updater.Changed+=Refresh;}
     internal Dashboard(Coordinator coordinator)
@@ -81,7 +84,7 @@ public partial class Dashboard: Window
                 if(!e.DownloadOperation.Uri.StartsWith("blob:https://"+Domain+"/",StringComparison.Ordinal)){
                     e.Cancel=true;return;
                 }
-                var save=new Microsoft.Win32.SaveFileDialog{Title="Save upscaled image",Filter="PNG image|*.png",
+                var save=new Microsoft.Win32.SaveFileDialog{Title="Save picture",Filter="PNG image|*.png",
                     FileName=Path.GetFileName(e.ResultFilePath),DefaultExt=".png",OverwritePrompt=true};
                 if(save.ShowDialog(this)==true && Path.GetExtension(save.FileName).Equals(".png",StringComparison.OrdinalIgnoreCase)){
                     e.ResultFilePath=save.FileName;e.Handled=true;
@@ -115,6 +118,8 @@ public partial class Dashboard: Window
                     else Updates?.Install();
                     break;
                 case "checkUpdate":if(Updates!=null)await Updates.Check(true);break;
+                // A file is being converted. Keep the PC awake and do not update meanwhile.
+                case "working":Working=m.Value.GetBoolean();SetThreadExecutionState(Working?0x80000001:0x80000000);break;
                 case "togglePair":owner.TogglePair();break;
                 case "toggleFG":owner.Toggle(true);break;
                 case "toggleUpscale":owner.Toggle(false);break;
