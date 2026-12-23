@@ -26,6 +26,7 @@ static unsafe class AiTest
             AiPackage.Install(p=>{if(p>=shown+10){shown=p;Say("  "+p+"%");}}).GetAwaiter().GetResult();
             // The planes versions only help to find out why the others fail.
             var names=new Queue<string>(new[]{"16bit-512x512","fp8-512x512","16bit-1152x1984","fp8-1152x1984"});
+            foreach(var own in Directory.GetFiles(folder,"try-*.onnx"))names.Enqueue(Path.GetFileNameWithoutExtension(own));
             while(names.TryDequeue(out var name)){
                 string part=Path.Combine(folder,name+".json");
                 Say("Testing "+name+"...");
@@ -56,14 +57,14 @@ static unsafe class AiTest
     {
         string part=Path.Combine(folder,name+".json");
         var size=name[(name.LastIndexOf('-')+1)..].Split('x');
-        bool planes=name.Contains("planes");
+        bool planes=name.Contains("planes") || name.StartsWith("try-");
         int h=int.Parse(size[0]),w=int.Parse(size[1]),oh=2*h-128,ow=2*w-128;
         Result result;
         try{
             var clock=Stopwatch.StartNew();
             // The same model as the app makes from the trained weights.
             string file=Path.Combine(folder,name+".onnx");
-            File.WriteAllBytes(file,new AiModel(Path.Combine(Bridge.Folder,"transformer","max.frt")).Write(h,w,oh,ow,name.StartsWith("fp8"),true,!planes));
+            if(!name.StartsWith("try-"))File.WriteAllBytes(file,new AiModel(Path.Combine(Bridge.Folder,"transformer","max.frt")).Write(h,w,oh,ow,name.StartsWith("fp8"),true,!planes));
             using var engine=new AiEngine(Path.Combine(AiPackage.Folder,"onnxruntime.dll"),file,true);
             double started=clock.Elapsed.TotalMilliseconds;
             byte* x=(byte*)NativeMemory.AllocZeroed((nuint)(4L*h*w)),y=(byte*)NativeMemory.AllocZeroed((nuint)(4L*oh*ow));
@@ -77,7 +78,7 @@ static unsafe class AiTest
                 for(long i=0;i<inside;i++)for(int c=0;c<3;c++)p[c*inside+i]=(Half)(x[4*i+c]/255f);
                 a=engine.Tensor(p,(nuint)(6*inside),new long[]{1,3,h,w},true);b=engine.Tensor(q,(nuint)(6*outside),new long[]{1,3,oh,ow},true);
             }else{
-                a=engine.Bytes(x,(nuint)(4*inside),new long[]{1,h,w,4});b=engine.Bytes(y,(nuint)(4*outside),new long[]{1,oh,ow,4});
+                a=engine.Pixels(x,h,w);b=engine.Pixels(y,oh,ow);
             }
             clock.Restart();engine.Run(a,b);double first=clock.Elapsed.TotalMilliseconds;
             var times=new List<double>();

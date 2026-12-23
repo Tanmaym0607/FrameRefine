@@ -89,7 +89,7 @@ static unsafe class AiWorker
             nuint size=(nuint)(4L*H*W),large=(nuint)(4L*outH*outW);
             In=(byte*)NativeMemory.AlignedAlloc(size,64);
             own=whole==null;Out=own?(byte*)NativeMemory.AlignedAlloc(large,64):whole;
-            a=engine.Bytes(In,size,new long[]{1,H,W,4});b=engine.Bytes(Out,large,new long[]{1,outH,outW,4});
+            a=engine.Pixels(In,H,W);b=engine.Pixels(Out,outH,outW);
         }
         public void Run()=>engine.Run(a,b);
         public void Dispose(){engine.Dispose();NativeMemory.AlignedFree(In);if(own)NativeMemory.AlignedFree(Out);}
@@ -113,7 +113,7 @@ static unsafe class AiWorker
             input=Map(o.Input!,o.InputSize);output=Map(o.Output!,o.OutputSize);
             var model=new AiModel(o.Model!);
             bool rtx=o.Library==null;
-            string library=o.Library??Path.Combine(AiPackage.Folder,"onnxruntime.dll"),models=Path.Combine(o.Cache!,model.Key),built=Path.Combine(o.Cache!,"engines");
+            string library=o.Library??Path.Combine(AiPackage.Folder,"onnxruntime.dll"),models=Path.Combine(o.Cache!,model.Key+"-2"),built=Path.Combine(o.Cache!,"engines");
             Directory.CreateDirectory(models);Directory.CreateDirectory(built);
             var settings=new Dictionary<string,string>{["nv_runtime_cache_path"]=built};
             Exception? last=null;

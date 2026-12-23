@@ -61,7 +61,7 @@ sealed class AiModel
         public Writer Text(int field,string v)=>Bytes(field,Encoding.UTF8.GetBytes(v));
         public Writer Part(int field,Writer v)=>Bytes(field,v.Out.GetBuffer().AsSpan(0,(int)v.Out.Length));
     }
-    enum Kind {Float=1,Byte=2,Long=7,Half=10,Eight=17}
+    enum Kind {Int=6,Float=1,Byte=2,Long=7,Half=10,Eight=17}
     static Writer Tensor(string name,Kind kind,ReadOnlySpan<int> shape,ReadOnlySpan<byte> raw)
     {
         var t=new Writer();
@@ -109,6 +109,7 @@ sealed class AiModel
         return name;
     }
     string Longs(params int[] values)=>Constant("i"+string.Join("_",values),Kind.Long,new[]{values.Length},MemoryMarshal.AsBytes<long>(values.Select(v=>(long)v).ToArray()));
+    string Whole(int value)=>Constant("w"+value,Kind.Int,Array.Empty<int>(),MemoryMarshal.AsBytes<int>(new[]{value}));
     string Number(float value,bool full=false)=>Numbers("n"+value.ToString("R",System.Globalization.CultureInfo.InvariantCulture)+(full?"f":""),new[]{value},Array.Empty<int>(),full);
     // The numbers of the model: 16 bits, or 32 to compare results.
     string Numbers(string name,ReadOnlySpan<float> values,int[] shape,bool full=false)
@@ -184,7 +185,7 @@ sealed class AiModel
     // Where the parts of a frame are: H x W is the padded size, both multiples of 64.
     public static int Round64(int n)=>(n+2*Pad+63)/64*64;
 
-    // bytes: RGBA bytes go in and out, otherwise numbers from 0 to 1 as planes.
+    // bytes: RGBA pixels go in and out, otherwise numbers from 0 to 1 as planes.
     // outH, outW: the part of the enlarged picture to give back, from its corner.
     public byte[] Write(int H,int W,int outH,int outW,bool fp8,bool half=true,bool bytes=true)
     {
@@ -193,7 +194,14 @@ sealed class AiModel
         int D=Dim,heads=D/16;
         var kind=half?Kind.Half:Kind.Float;
         string x="picture";
-        if(bytes)x=Turn(Add("Mul",new[]{Add("Cast",new[]{Cut(x,3,0,3)},("to",(int)kind)),Number(1/255f)}),0,3,1,2);
+        if(bytes){
+            // NVIDIA's engine takes no bytes. A whole number holds the four bytes of
+            // a pixel, always opaque, so without the top byte it is positive.
+            string all=Add("Add",new[]{x,Whole(1<<24)}),blue=Add("Div",new[]{all,Whole(1<<16)});
+            string rest=Add("Sub",new[]{all,Add("Mul",new[]{blue,Whole(1<<16)})}),green=Add("Div",new[]{rest,Whole(256)});
+            string red=Add("Sub",new[]{rest,Add("Mul",new[]{green,Whole(256)})});
+            x=Add("Mul",new[]{Add("Cast",new[]{Add("Concat",new[]{red,green,blue},("axis",1))},("to",(int)kind)),Number(1/255f)});
+        }
         string picture=x,first=Conv(x,"enter"),y=Turn(first,0,2,3,1);
         for(int g=0;g<Groups;g++)for(int k=0;k<5;k++){
             int index=g*5+k;string name="parts."+index;
@@ -240,15 +248,13 @@ sealed class AiModel
         y=Add("Slice",new[]{Add("Add",new[]{y,twice}),Longs(2*Pad,2*Pad),Longs(2*Pad+outH,2*Pad+outW),Longs(2,3)});
         y=Add("Clip",new[]{y,Number(0),Number(1)});
         if(bytes){
-            y=Add("Cast",new[]{Add("Add",new[]{Add("Mul",new[]{y,Number(255)}),Number(.5f)})},("to",(int)Kind.Byte));
-            // The last of the four is opaque.
-            var solid=new byte[outH*outW];Array.Fill(solid,(byte)255);
-            y=Turn(Add("Concat",new[]{y,Constant("solid",Kind.Byte,new[]{1,1,outH,outW},solid)},("axis",1)),0,2,3,1);
+            var c=Many("Split",new[]{Add("Cast",new[]{Add("Add",new[]{Add("Mul",new[]{y,Number(255)}),Number(.5f)})},("to",(int)Kind.Int))},3,("axis",1),("num_outputs",3));
+            y=Add("Add",new[]{Add("Add",new[]{c[0],Add("Mul",new[]{c[1],Whole(256)})}),Add("Sub",new[]{Add("Mul",new[]{c[2],Whole(1<<16)}),Whole(1<<24)})});
         }
         graph.Part(1,new Writer().Text(1,y).Text(2,"larger").Text(3,"last").Text(4,"Identity"));
         graph.Text(2,"FrameRefine");
-        graph.Part(11,bytes?Value("picture",Kind.Byte,1,H,W,4):Value("picture",kind,1,3,H,W));
-        graph.Part(12,bytes?Value("larger",Kind.Byte,1,outH,outW,4):Value("larger",kind,1,3,outH,outW));
+        graph.Part(11,bytes?Value("picture",Kind.Int,1,1,H,W):Value("picture",kind,1,3,H,W));
+        graph.Part(12,bytes?Value("larger",Kind.Int,1,1,outH,outW):Value("larger",kind,1,3,outH,outW));
         return new Writer().Int(1,10).Text(2,"FrameRefine").Part(7,graph).Part(8,new Writer().Text(1,"").Int(2,20)).Out.ToArray();
     }
     // What a place in a set of 64 adds to its score, from the table of distances.

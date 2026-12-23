@@ -132,10 +132,11 @@ sealed unsafe class AiEngine : IDisposable
         pinned.Add(value);
         return value;
     }
-    public nint Bytes(byte* data,nuint bytes,long[] shape)
+    // RGBA pixels, each as one whole number.
+    public nint Pixels(byte* data,int height,int width)
     {
         nint value;
-        fixed(long* s=shape)Check(((delegate* unmanaged<nint,void*,nuint,long*,nuint,int,nint*,void*>)api[49])(memory,data,bytes,s,(nuint)shape.Length,2,&value));
+        fixed(long* s=new long[]{1,1,height,width})Check(((delegate* unmanaged<nint,void*,nuint,long*,nuint,int,nint*,void*>)api[49])(memory,data,(nuint)(4L*height*width),s,4,6,&value));
         pinned.Add(value);
         return value;
     }
