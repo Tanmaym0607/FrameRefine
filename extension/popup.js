@@ -213,7 +213,7 @@
     }
   }
   if(desktop){
-    port?.addEventListener('message',event=>render(event.data));post('ready');
+    port?.addEventListener('message',event=>{if(!event.data?.ai)render(event.data);});post('ready');
   }else{
     port.onMessage.addListener(render);
     port.onDisconnect.addListener(()=>render({offline:true}));

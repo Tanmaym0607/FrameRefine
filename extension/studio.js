@@ -33,7 +33,9 @@ window.openImageStudio=function(state){
         <small>Upscaled</small><button id="zoom" disabled>100%</button>
       </div>
       <p class="note" id="imageNote"></p>
+      <div class="row" id="coresRow" hidden><span class="note" id="coresNote"></span><button id="coresGet">Download</button></div>
     </article>`;
+  const cores=globalThis.FrameRefineAi;
   const model=$('imageModel'),scale=$('imageScale'),canvas=$('picture'),box=$('viewport'),wipe=$('wipe');
   const report=text=>$('imageStatus').textContent=text;
   const live=state?.residual;
@@ -68,6 +70,11 @@ window.openImageStudio=function(state){
     run.classList.toggle('primary',!movie);
     $('pause').hidden=!converting;
     $('frameRow').hidden=!movie || converting;
+    $('coresRow').hidden=!on || !cores?.card || cores.installed && !cores.problem;
+    $('coresGet').hidden=!!cores?.installed;
+    $('coresGet').disabled=cores?.percent!=null;
+    $('coresNote').textContent=cores?.installed?'The AI cores are not used: '+cores.problem:cores?.percent!=null?'Downloading '+cores.percent+'%':
+      cores?.problem || 'Your RTX card can do this faster on its AI cores. That needs NVIDIA\'s engine, 81 MB, downloaded once from pypi.org.';
     if(!on){$('imageNote').textContent='';return;}
     if(!found?.head){
       $('imageNote').textContent=found?.message || 'The Transformer is not trained yet. It appears here on its own once training has made a first version.';
@@ -87,7 +94,10 @@ window.openImageStudio=function(state){
       loaded[name]=FrameRefineTransformer.parse(await answer.arrayBuffer());
     }catch(e){loaded[name]=e instanceof Error && !(e instanceof TypeError)?e:null;}
   }
+  cores?.onchange(describe);
+  $('coresGet').onclick=()=>cores.install().catch(()=>{});
   $('studio').refresh=async()=>{
+    cores?.ask();
     await find('max');
     // Without a trained model there is nothing to choose.
     if(!source && !loaded.max?.head)architecture.value='cnn';
@@ -192,9 +202,16 @@ window.openImageStudio=function(state){
     if(!ctx)throw Error('Unable to allocate the output image.');
     return [canvas,ctx];
   };
+  // Go on without them. The picture is the same, it only takes longer.
+  const withoutCores=e=>{cores.problem=e.message;console.warn('AI cores',e.message);describe();};
   // Starting the transformer takes a while, so keep it for the next picture.
   let kept;
-  async function neuralTransformer(){
+  // null when the AI cores do it.
+  async function neuralTransformer(w,h,passes){
+    if(cores?.usable){
+      try{await cores.prepare(w,h,passes,!movie);return null;}
+      catch(e){withoutCores(e);}
+    }
     const {head}=loaded.max,key=[head.date,head.hours,head.steps].join();
     if(kept && (kept.key!==key || kept.net.error)){kept.net.destroy();kept=null;}
     kept??={key,net:await FrameRefineTransformer.create(loaded.max)};
@@ -205,8 +222,24 @@ window.openImageStudio=function(state){
   async function withTransformer(engine,source,width,height,step){
     const {width:w,height:h}=source,passes=width<=w*2?1:2;
     // Transparent pixels would bring their hidden color into the edges.
-    const flat=new OffscreenCanvas(w,h),ctx=flat.getContext('2d',{alpha:false});
+    const flat=new OffscreenCanvas(w,h),ctx=flat.getContext('2d',{alpha:false,willReadFrequently:!!cores?.usable});
     ctx.fillStyle='#808080';ctx.fillRect(0,0,w,h);ctx.drawImage(source,0,0);
+    if(cores?.usable){
+      try{
+        const k=2*passes,bytes=await cores.enlarge(ctx.getImageData(0,0,w,h).data,w,h,passes,!movie,(done,total)=>step?.(done-1,total,0,1));
+        if(!bytes || cancelled)return null;
+        const large=new OffscreenCanvas(k*w,k*h);
+        large.getContext('2d',{alpha:false}).putImageData(new ImageData(bytes,k*w,k*h),0,0);
+        if(k*w===width && k*h===height)return large;
+        const result=new OffscreenCanvas(width,height),to=result.getContext('2d',{alpha:false});
+        to.imageSmoothingQuality='high';to.drawImage(large,0,0,width,height);
+        return result;
+      }catch(e){
+        withoutCores(e);
+        if(cancelled)return null;
+      }
+    }
+    engine??=await neuralTransformer(w,h,passes);
     let picture=engine.texture(w,h);
     engine.device.queue.copyExternalImageToTexture({source:flat},{texture:picture},[w,h]);
     for(let pass=0;pass<passes;pass++){
@@ -262,7 +295,7 @@ window.openImageStudio=function(state){
       const codec=await M.getFirstEncodableVideoCodec(ow*oh<=4096*2304?['avc','hevc','av1','vp9']:['hevc','av1','vp9'],{width:ow,height:oh,quality:new M.Quality(bitrate)});
       if(!codec)throw Error('This PC cannot write a video of '+ow+' × '+oh+'. Choose a smaller scale.');
       const gpu=document.createElement('canvas'),lost=()=>error;
-      if(learnt)engine=await neuralTransformer();
+      if(learnt)engine=await neuralTransformer(w,h,factor>2?2:1);
       else{
         engine=await FrameRefineEngine.create(gpu,false,reason=>error=reason);
         const limit=engine.device.limits.maxTextureDimension2D;
@@ -296,7 +329,7 @@ window.openImageStudio=function(state){
           if(!made)return null;
           // Copy at once. The picture of a GPU canvas is gone after this turn.
           const frame=new VideoFrame(made,{timestamp:Math.round(timestamp*1e6),duration:Math.round(duration*1e6),alpha:'discard'});
-          await engine.device.queue.onSubmittedWorkDone();
+          await engine?.device.queue.onSubmittedWorkDone();
           spent+=performance.now()-began;done++;
           progress.value=done/total;
           if(!hold)report('Frame '+done+' of about '+total+' · '+(1000*done/spent).toFixed(1)+' FPS'+(done>4?' · '+clock(spent/done*Math.max(0,total-done)/1000)+' left':''));
@@ -325,7 +358,7 @@ window.openImageStudio=function(state){
     }
   };
   run.onclick=async()=>{
-    if(running){cancelled=true;gate?.();gate=null;return;}
+    if(running){cancelled=true;cores?.stop();gate?.();gate=null;return;}
     cancelled=false;running=true;describe();
     const controls=[architecture,model,scale,$('chooseImage'),$('frameAt')];
     controls.forEach(el=>el.disabled=true);
@@ -338,7 +371,7 @@ window.openImageStudio=function(state){
       const gpu=document.createElement('canvas');
       report('Preparing GPU…');
       if(transformer()){
-        const net=await neuralTransformer();
+        const net=await neuralTransformer(w,h,factor>2?2:1);
         if(cancelled)return;
         const began=performance.now(),made=await withTransformer(net,source,w*factor,h*factor,tiles);
         if(!made || cancelled)return;
@@ -349,7 +382,7 @@ window.openImageStudio=function(state){
         ctx.globalCompositeOperation='source-over';
         output=result;wipe.disabled=$('saveImage').disabled=false;draw();
         const seconds=(performance.now()-began)/1000;
-        report(w+' × '+h+' → '+result.width+' × '+result.height+' · Transformer · '+seconds.toFixed(seconds<10?2:0)+' s'+(movie?' · the whole video takes about '+clock(seconds*movie.duration*movie.fps):''));
+        report(w+' × '+h+' → '+result.width+' × '+result.height+' · Transformer'+(cores?.usable?' on the AI cores, '+cores.kind:'')+' · '+seconds.toFixed(seconds<10?2:0)+' s'+(movie?' · the whole video takes about '+clock(seconds*movie.duration*movie.fps):''));
         return;
       }
       engine=await FrameRefineEngine.create(gpu,false,reason=>error=reason);
