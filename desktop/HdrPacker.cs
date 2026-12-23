@@ -17,6 +17,7 @@ sealed class HdrPacker:IDisposable
 {
     const string Code="""
         Texture2D<float4> source:register(t0);
+        cbuffer place:register(b0){int2 corner;}
         float4 vertex(uint i:SV_VertexID):SV_Position
         {
             // Clockwise. The default state skips triangles that face away.
@@ -24,7 +25,7 @@ sealed class HdrPacker:IDisposable
         }
         float4 pixel(float4 pos:SV_Position):SV_Target
         {
-            float3 c=source.Load(int3(int2(pos.xy),0)).rgb;
+            float3 c=source.Load(int3(int2(pos.xy)+corner,0)).rgb;
             // Linear BT.709 to linear BT.2020, 1.0 = 10000 nits.
             float3 light=float3(
                 dot(c,float3(0.62740390,0.32928304,0.04331307)),
@@ -44,7 +45,13 @@ sealed class HdrPacker:IDisposable
     readonly ID3D11RenderTargetView target;
     readonly ID3D11VertexShader vertex;
     readonly ID3D11PixelShader pixel;
+    readonly ID3D11Buffer place;
+    readonly Device device;
     readonly int width,height;
+    // Reads the captured picture where it is. Copying it first moved 30 MB for
+    // each update of a 2560 x 1440 window, and Lite had to wait for that.
+    bool direct=true;
+    public bool Direct=>direct;
     public Texture Result=>result;
 
     static unsafe byte[] Compile(string entry,string target)
@@ -64,11 +71,12 @@ sealed class HdrPacker:IDisposable
 
     public HdrPacker(Device device,ID3D11DeviceContext context,int width,int height,bool check=true)
     {
-        this.context=context;this.width=width;this.height=height;
+        this.context=context;this.device=device;this.width=width;this.height=height;
         // A driver that rounds or converts in its own way must not change colors.
         if(check)Check(device,context);
         vertex=device.CreateVertexShader(Compile("vertex","vs_4_0"));
         pixel=device.CreatePixelShader(Compile("pixel","ps_4_0"));
+        place=device.CreateBuffer(new BufferDescription(16,BindFlags.ConstantBuffer));
         var desc=new Texture2DDescription{Width=(uint)width,Height=(uint)height,MipLevels=1,ArraySize=1,
             Format=Format.R16G16B16A16_Float,Usage=ResourceUsage.Default,BindFlags=BindFlags.ShaderResource,SampleDescription=new SampleDescription(1,0)};
         source=device.CreateTexture2D(desc);
@@ -79,17 +87,37 @@ sealed class HdrPacker:IDisposable
         target=device.CreateRenderTargetView(result);
     }
 
+    (int X,int Y) at;
+    bool placed;
     public void Pack(Texture input,Box crop)
     {
-        context.CopySubresourceRegion(source,0,0,0,0,input,0,crop);
+        ID3D11ShaderResourceView? seen=null;
+        if(direct)
+            try{
+                var desc=input.Description;
+                if((desc.BindFlags&BindFlags.ShaderResource)!=0 && desc.SampleDescription.Count==1 && desc.Format==Format.R16G16B16A16_Float)
+                    seen=device.CreateShaderResourceView(input);
+                else direct=false;
+            }catch(Exception e){direct=false;Players.Trace("Direct capture "+e.Message);}
+        Span<int> corner=stackalloc int[4];
+        if(seen!=null){corner[0]=(int)crop.Left;corner[1]=(int)crop.Top;}
+        else context.CopySubresourceRegion(source,0,0,0,0,input,0,crop);
+        if(corner[0]!=at.X || corner[1]!=at.Y || !placed){
+            context.UpdateSubresource(corner,place);
+            at=(corner[0],corner[1]);placed=true;
+        }
         context.OMSetRenderTargets(target);
         context.RSSetViewport(0,0,width,height);
         context.IASetInputLayout(null);
         context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         context.VSSetShader(vertex);
         context.PSSetShader(pixel);
-        context.PSSetShaderResource(0,view);
+        context.PSSetConstantBuffer(0,place);
+        context.PSSetShaderResource(0,seen??view);
         context.Draw(3,0);
+        // The picture goes back to Windows, so nothing here may hold on to it.
+        context.PSUnsetShaderResource(0);
+        seen?.Dispose();
     }
 
     internal static uint Encode(double r,double g,double b)
@@ -113,14 +141,17 @@ sealed class HdrPacker:IDisposable
             data[i*4+3]=(Half)1;
         }
         var desc=packer.source.Description;
+        // Not in the corner, as a video in a window is not either.
+        desc.Width+=3;desc.Height+=2;
         using var input=device.CreateTexture2D(desc);
-        fixed(Half* pointer=data)context.UpdateSubresource(input,0,null,(IntPtr)pointer,(uint)(data.Length*2),0);
+        fixed(Half* pointer=data)context.UpdateSubresource(input,0,new Box(3,2,0,3+colors.Length,3,1),(IntPtr)pointer,(uint)(data.Length*2),0);
+        desc.Width-=3;desc.Height-=2;
         desc.Format=Format.R10G10B10A2_UNorm;
         desc.Usage=ResourceUsage.Staging;
         desc.BindFlags=BindFlags.None;
         desc.CPUAccessFlags=CpuAccessFlags.Read;
         using var staging=device.CreateTexture2D(desc);
-        packer.Pack(input,new Box(0,0,0,colors.Length,1,1));
+        packer.Pack(input,new Box(3,2,0,3+colors.Length,3,1));
         context.CopyResource(staging,packer.result);
         var mapped=context.Map(staging,0,MapMode.Read,Vortice.Direct3D11.MapFlags.None);
         try {
@@ -134,6 +165,6 @@ sealed class HdrPacker:IDisposable
     }
     public void Dispose()
     {
-        target?.Dispose();view?.Dispose();vertex?.Dispose();pixel?.Dispose();source?.Dispose();result?.Dispose();
+        target?.Dispose();view?.Dispose();vertex?.Dispose();pixel?.Dispose();source?.Dispose();result?.Dispose();place?.Dispose();
     }
 }

@@ -3,13 +3,16 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
+// The 16-channel network runs with weights that were trained further. The
+// original file, d5a24a271e5d9a3f7f7a053b150c460a44c25b3cf7f770857d57cc3a2e1c9965,
+// lies next to it and works here as well.
 const digests = {
-  8: 'e800dbc5c1c95185cc82216c597724533ff5f2880179f256eef600f03e8dc2ae',
-  16: 'd5a24a271e5d9a3f7f7a053b150c460a44c25b3cf7f770857d57cc3a2e1c9965'
+  8: ['','e800dbc5c1c95185cc82216c597724533ff5f2880179f256eef600f03e8dc2ae'],
+  16: ['-FrameRefine','dc49ec63520095600c1f686ec2a5265c9f11f4dd2c7b9f95fee7a10c998fa752']
 };
 const models = {};
-for (const [channels, digest] of Object.entries(digests)) {
-  const file = 'extension/models/FSRCNNX_x2_' + channels + '-0-4-1.glsl';
+for (const [channels, [version, digest]] of Object.entries(digests)) {
+  const file = 'extension/models/FSRCNNX_x2_' + channels + '-0-4-1' + version + '.glsl';
   const source = readFileSync(file);
   if (createHash('sha256').update(source).digest('hex') !== digest)
     throw new Error('Unexpected model checksum in ' + file);
@@ -36,5 +39,5 @@ function modelsCount(code, inputs) {
     if (!code.includes('read'+i+'(')) throw Error('Unbound input');
   }
 }
-const header = '// FSRCNNX © 2017-2021 igv, LGPL-3.0-or-later. Adapted to WGSL by FrameRefine. See models/.\n';
+const header = '// FSRCNNX © 2017-2021 igv, LGPL-3.0-or-later. Adapted to WGSL and trained further by FrameRefine. See models/.\n';
 writeFileSync('extension/models.js', header+'globalThis.FrameRefineModels = '+JSON.stringify(models,null,2)+';\n');

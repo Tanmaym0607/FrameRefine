@@ -196,7 +196,8 @@ sealed class Coordinator
     public PlayerTarget? NativeBrowser(){
         if(!Enabled || !Settings.Upscale || !Settings.NativeHdr || Settings.OriginalSdr ||
             !clients.TryGetValue(Winner,out var client) || client.Window==IntPtr.Zero ||
-            client.Stats is not {State:"Original",Path:"Native HDR",Hdr:true,Fullscreen:true,Focused:true,Playing:true} ||
+            // Paused as well: the enhanced still stays, as with every other video.
+            client.Stats is not {State:"Original",Path:"Native HDR",Hdr:true,Fullscreen:true,Focused:true} ||
             client.Window!=PlayerBounds.FocusedBrowser())return null;
         var target=PlayerTarget.WindowTarget();
         if(target==null || !target.Hdr || client.Window!=target.Handle)return null;

@@ -45,12 +45,14 @@ sealed class PlayerCapture : IDisposable
         // 10-bit HDR, made instead of the full copy when nothing needs more.
         public Texture? Packed;
         public readonly AutoResetEvent Done=new(false);
+        // How long the graphics card worked on this copy, for the log.
+        public ID3D11Query? Clock,Begin,End;
         public long Time,Started;
         // Half: only the small copy was made.
         public bool Inspect,Half,Pack;
         // Newer pictures that this one replaced before the reader saw them.
         public int Skipped;
-        public void Dispose(){Full.Dispose();Small?.Dispose();Packed?.Dispose();Done.Dispose();}
+        public void Dispose(){Full.Dispose();Small?.Dispose();Packed?.Dispose();Clock?.Dispose();Begin?.Dispose();End?.Dispose();Done.Dispose();}
     }
     public const int Slots=3;
     readonly Shot[] shots=new Shot[3];
@@ -96,7 +98,8 @@ sealed class PlayerCapture : IDisposable
     // out pictures, and how many were sent early for the rate of the video.
     double sentChange,extraChange,soonChange;
     int soon;
-    double readMs,returnMs;
+    double readMs,returnMs,copyMs;
+    int timed;
     long reported=Stopwatch.GetTimestamp();
     string adapter="";
     static double Since(long start)=>Stopwatch.GetElapsedTime(start).TotalMilliseconds;
@@ -107,10 +110,10 @@ sealed class PlayerCapture : IDisposable
         lock(slotGate){
             double seconds=Math.Max(.001,Since(reported)/1000);
             reported=Stopwatch.GetTimestamp();
-            string text=FormattableString.Invariant($"arrived {arrived/seconds:0.0}/s, same {same/seconds:0.0}/s, twins {twins/seconds:0.0}/s, usual gap {filter.Period:0.0} ms, change {100*sentChange/Math.Max(1,delivered):0.0}% new {100*extraChange/Math.Max(1,twins):0.0}% twins, early {soon/seconds:0.0}/s {100*soonChange/Math.Max(1,soon):0.0}%, delivered {delivered/seconds:0.0}/s, lost {dropped/seconds:0.0}/s, read {readMs/Math.Max(1,delivered):0.0} ms, page {returnMs/Math.Max(1,delivered):0.0} ms, {width}x{height} {(packing?"10-bit":bpp==8?"16-bit":"8-bit")}{(reduced?" half":"")} from {adapter}");
+            string text=FormattableString.Invariant($"arrived {arrived/seconds:0.0}/s, same {same/seconds:0.0}/s, twins {twins/seconds:0.0}/s, usual gap {filter.Period:0.0} ms, change {100*sentChange/Math.Max(1,delivered):0.0}% new {100*extraChange/Math.Max(1,twins):0.0}% twins, early {soon/seconds:0.0}/s {100*soonChange/Math.Max(1,soon):0.0}%, delivered {delivered/seconds:0.0}/s, lost {dropped/seconds:0.0}/s, read {readMs/Math.Max(1,delivered):0.0} ms, page {returnMs/Math.Max(1,delivered):0.0} ms, copy {copyMs/Math.Max(1,timed):0.00} ms{(packer?.Direct==true?" direct":"")}, {width}x{height} {(packing?"10-bit":bpp==8?"16-bit":"8-bit")}{(reduced?" half":"")} from {adapter}");
             arrived=same=delivered=dropped=twins=soon=0;
             sentChange=extraChange=soonChange=0;
-            readMs=returnMs=0;
+            readMs=returnMs=copyMs=0;timed=0;
             return text;
         }
     }
@@ -163,6 +166,11 @@ sealed class PlayerCapture : IDisposable
                 Usage=ResourceUsage.Staging,CPUAccessFlags=CpuAccessFlags.Read,SampleDescription=new SampleDescription(1,0)
             };
             for(int i=0;i<shots.Length;i++)free.Enqueue(shots[i]=new Shot(device.CreateTexture2D(desc)));
+            foreach(var shot in shots){
+                shot.Clock=device.CreateQuery(new QueryDescription(QueryType.TimestampDisjoint));
+                shot.Begin=device.CreateQuery(new QueryDescription(QueryType.Timestamp));
+                shot.End=device.CreateQuery(new QueryDescription(QueryType.Timestamp));
+            }
             if(packer!=null && !native){
                 var packed=desc;
                 packed.Format=Format.R10G10B10A2_UNorm;
@@ -285,6 +293,8 @@ sealed class PlayerCapture : IDisposable
         shot.Half=!shot.Inspect && reduced && shot.Small!=null;
         shot.Pack=packer!=null && (native || !allowReduction);
         packing=shot.Pack;
+        context.Begin(shot.Clock);
+        context.End(shot.Begin);
         if(shot.Pack){
             packer!.Pack(input,crop);
             context.CopyResource(shot.Packed??shot.Full,packer.Result);
@@ -294,6 +304,8 @@ sealed class PlayerCapture : IDisposable
             context.GenerateMips(mipView!);
             context.CopySubresourceRegion(shot.Small,0,0,0,0,mipSource!,1);
         }
+        context.End(shot.End);
+        context.End(shot.Clock);
         shot.Done.Reset();
         if(signals!=null)signals.Flush1(ContextType.All,shot.Done.SafeWaitHandle.DangerousGetHandle());
         else context.Flush();
@@ -313,6 +325,7 @@ sealed class PlayerCapture : IDisposable
                 try {
                     // Without the event, Map below waits for the GPU instead.
                     if(signals!=null)shot.Done.WaitOne(200);
+                    Timed(shot);
                     if(!Deliver(shot,false)){
                         // A twin only counts when no other picture follows it, for
                         // example the last one before a pause.
@@ -328,6 +341,19 @@ sealed class PlayerCapture : IDisposable
                 }catch(Exception ex){if(!closed)error(ex.Message);}
                 lock(gate)free.Enqueue(shot);
             }
+        }
+    }
+
+    // Never waits. A copy whose clock is not ready yet is left out.
+    void Timed(Shot shot)
+    {
+        lock(gate){
+            if(closed ||
+                !context.GetData(shot.Clock!,AsyncGetDataFlags.DoNotFlush,out QueryDataTimestampDisjoint clock) || clock.Disjoint || clock.Frequency==0 ||
+                !context.GetData(shot.Begin!,AsyncGetDataFlags.DoNotFlush,out ulong begin) ||
+                !context.GetData(shot.End!,AsyncGetDataFlags.DoNotFlush,out ulong end) || end<begin)return;
+            double ms=1000.0*(end-begin)/clock.Frequency;
+            lock(slotGate){copyMs+=ms;timed++;}
         }
     }
 
