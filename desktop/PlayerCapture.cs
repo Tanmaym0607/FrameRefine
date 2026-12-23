@@ -47,7 +47,9 @@ sealed class PlayerCapture : IDisposable
         public readonly AutoResetEvent Done=new(false);
         public long Time,Started;
         // Half: only the small copy was made.
-        public bool Inspect,Half,Pack,Early;
+        public bool Inspect,Half,Pack;
+        // Newer pictures that this one replaced before the reader saw them.
+        public int Skipped;
         public void Dispose(){Full.Dispose();Small?.Dispose();Packed?.Dispose();Done.Dispose();}
     }
     public const int Slots=3;
@@ -77,40 +79,23 @@ sealed class PlayerCapture : IDisposable
     readonly bool native,browser;
     double factor=1,seen=-1;
     volatile bool reduced;
-    int inspected,lost,unseen;
-    // The share of window updates that bring a new picture.
-    double news=1;
+    // Pictures skipped since the last one that was sent.
+    int inspected,missed;
+    long lastSent;
     public volatile bool Paused;
     readonly Action<string> error;
     volatile bool closed;
     ulong signature,lastHash;
     // Counters for browser-status.json, since the last Report().
     int arrived,same,delivered,dropped,twins;
-    // Windows can report a picture and, one refresh later, the same moment again
-    // with a small change, such as the page's own controls. Such a twin is no
-    // motion: it comes early and changes much less than a new picture does.
+    // Windows reports more than the video, such as the page's own controls. Such
+    // an extra update is no motion, and must not count as a frame. See FrameFilter.
+    readonly FrameFilter filter=new();
     uint[] samples=[];
-    double change=-1;
-    readonly double[] gaps=new double[31];
-    int gapCount;
-    long previous,kept;
-    double usual;
-    bool Early(long time)
-    {
-        double gap=(time-previous)/1000.0;
-        previous=time;
-        if(gap is >0 and <200){
-            gaps[gapCount++%gaps.Length]=gap;
-            if(gapCount%8==0 && gapCount>=16){
-                var sorted=gaps[..Math.Min(gapCount,gaps.Length)];
-                Array.Sort(sorted);
-                usual=sorted[sorted.Length*7/10];
-            }
-        }
-        if(usual>0 && time-kept<usual*550 && time>kept)return true;
-        kept=time;
-        return false;
-    }
+    // For Report(): the part of the picture that changed, in sent and in left
+    // out pictures, and how many were sent early for the rate of the video.
+    double sentChange,extraChange,soonChange;
+    int soon;
     double readMs,returnMs;
     long reported=Stopwatch.GetTimestamp();
     string adapter="";
@@ -122,8 +107,9 @@ sealed class PlayerCapture : IDisposable
         lock(slotGate){
             double seconds=Math.Max(.001,Since(reported)/1000);
             reported=Stopwatch.GetTimestamp();
-            string text=FormattableString.Invariant($"arrived {arrived/seconds:0.0}/s, same {same/seconds:0.0}/s, twins {twins/seconds:0.0}/s, usual gap {usual:0.0} ms, delivered {delivered/seconds:0.0}/s, lost {dropped/seconds:0.0}/s, read {readMs/Math.Max(1,delivered):0.0} ms, page {returnMs/Math.Max(1,delivered):0.0} ms, {width}x{height} {(packing?"10-bit":bpp==8?"16-bit":"8-bit")}{(reduced?" half":"")} from {adapter}");
-            arrived=same=delivered=dropped=twins=0;
+            string text=FormattableString.Invariant($"arrived {arrived/seconds:0.0}/s, same {same/seconds:0.0}/s, twins {twins/seconds:0.0}/s, usual gap {filter.Period:0.0} ms, change {100*sentChange/Math.Max(1,delivered):0.0}% new {100*extraChange/Math.Max(1,twins):0.0}% twins, early {soon/seconds:0.0}/s {100*soonChange/Math.Max(1,soon):0.0}%, delivered {delivered/seconds:0.0}/s, lost {dropped/seconds:0.0}/s, read {readMs/Math.Max(1,delivered):0.0} ms, page {returnMs/Math.Max(1,delivered):0.0} ms, {width}x{height} {(packing?"10-bit":bpp==8?"16-bit":"8-bit")}{(reduced?" half":"")} from {adapter}");
+            arrived=same=delivered=dropped=twins=soon=0;
+            sentChange=extraChange=soonChange=0;
             readMs=returnMs=0;
             return text;
         }
@@ -272,17 +258,17 @@ sealed class PlayerCapture : IDisposable
                 using var surface=frame.Surface;
                 var access=surface.As<Access>();
                 using var input=new Texture(access.GetInterface(TextureId));
-                if(!free.TryDequeue(out var shot)){
+                if(free.TryDequeue(out var shot))shot.Skipped=0;
+                else{
                     // The reader is behind. Replace the newest picture that it has not
                     // started, because a paused video sends nothing after this one.
                     if(queued.Last==null)return;
                     shot=queued.Last.Value;
                     queued.RemoveLast();
-                    if(!shot.Early)unseen++;
+                    shot.Skipped++;
                 }
                 shot.Time=frame.SystemRelativeTime.Ticks/10;
                 shot.Started=Stopwatch.GetTimestamp();
-                shot.Early=Early(shot.Time);
                 Copy(input,shot);
                 queued.AddLast(shot);
                 work.Set();
@@ -327,17 +313,17 @@ sealed class PlayerCapture : IDisposable
                 try {
                     // Without the event, Map below waits for the GPU instead.
                     if(signals!=null)shot.Done.WaitOne(200);
-                    if(!Deliver(shot,shot.Early)){
+                    if(!Deliver(shot,false)){
                         // A twin only counts when no other picture follows it, for
                         // example the last one before a pause.
                         bool followed;
                         lock(gate)followed=queued.First!=null;
                         if(!followed){
-                            work.WaitOne((int)Math.Clamp(usual*1.3,8,60));
+                            work.WaitOne((int)Math.Clamp(filter.Period*1.3,8,60));
                             lock(gate)followed=queued.First!=null;
                         }
                         if(followed)Interlocked.Increment(ref twins);
-                        else if(!closed)Deliver(shot,false);
+                        else if(!closed)Deliver(shot,true);
                     }
                 }catch(Exception ex){if(!closed)error(ex.Message);}
                 lock(gate)free.Enqueue(shot);
@@ -351,9 +337,10 @@ sealed class PlayerCapture : IDisposable
     }
     void Unmap(Texture texture){lock(gate)context.Unmap(texture,0);}
 
-    // Returns false for a twin, without sending it.
-    unsafe bool Deliver(Shot shot,bool doubtful)
+    // Returns false for a twin, without sending it, unless the caller insists.
+    unsafe bool Deliver(Shot shot,bool insist)
     {
+        if(!insist)missed+=shot.Skipped;
         bool half=shot.Half;
         if(shot.Inspect){
             var full=Map(shot.Full);
@@ -373,6 +360,7 @@ sealed class PlayerCapture : IDisposable
         var mapped=Map(readback);
         int rows=half?height/2:height,columns=half?width/2:width;
         int slot;
+        double changeOf;
         try {
             // Detect duplicate compositor frames and paused playback
             // before touching the large buffer shared with WebView2.
@@ -380,34 +368,33 @@ sealed class PlayerCapture : IDisposable
             int needed=((rows+11)/17)*((columns+15)/23),at=0,changed=0;
             bool known=samples.Length==needed;
             if(!known)samples=new uint[needed];
-            if(doubtful && known && change>.02){
+            double share=1;
+            if(known){
                 for(int y=5;y<rows;y+=17){
                     byte* src=(byte*)mapped.DataPointer+y*mapped.RowPitch;
                     for(int x=7;x<columns;x+=23)if(samples[at++]!=*(uint*)(src+x*size))changed++;
                 }
-                if(changed>0 && changed<.25*change*needed)return false;
-                at=changed=0;
+                at=0;
+                share=changed/(double)needed;
+                if(changed>0 && !insist && filter.Extra(shot.Time/1000.0,share,missed==0)){
+                    lock(slotGate)extraChange+=share;
+                    return false;
+                }
             }
             for(int y=5;y<rows;y+=17){
                 byte* src=(byte*)mapped.DataPointer+y*mapped.RowPitch;
                 for(int x=7;x<columns;x+=23){
                     uint value=*(uint*)(src+x*size);
-                    if(samples[at]!=value)changed++;
                     samples[at++]=value;
                     hash=(hash^value)*1099511628211;
                 }
             }
-            if(known && changed>0 && !doubtful){
-                double share=changed/(double)needed;
-                change=change<0?share:.9*change+.1*share;
-            }
             bool fresh=lastHash!=hash;
             lastHash=hash;
-            news=.95*news+(fresh?.05:0);
             if(signature==hash){Interlocked.Increment(ref same);return true;}
             while((slot=Take())<0){
                 // Every slot is still with the page. Move on to a newer picture.
-                lock(gate)if(queued.Count>0){if(fresh)lost++;return true;}
+                lock(gate)if(queued.Count>0){if(fresh)missed++;return true;}
                 if(closed)return true;
                 returned.WaitOne(20);
             }
@@ -417,10 +404,14 @@ sealed class PlayerCapture : IDisposable
             if(mapped.RowPitch==pitch)Buffer.MemoryCopy((void*)mapped.DataPointer,target,(long)pitch*rows,(long)pitch*rows);
             else for(int y=0;y<rows;y++)
                 Buffer.MemoryCopy((byte*)mapped.DataPointer+y*mapped.RowPitch,target+(long)y*pitch,bytes,bytes);
+            changeOf=share;
         }finally{Unmap(readback);}
-        int gone;
-        lock(gate){gone=lost+(int)Math.Round(unseen*news);lost=unseen=0;}
+        double gap=(shot.Time-lastSent)/1000.0;
+        int gone=(int)filter.Missed(gap,missed);
+        lastSent=shot.Time;missed=0;
         lock(slotGate){
+            sentChange+=changeOf;
+            if(gap<.6*filter.Period){soon++;soonChange+=changeOf;}
             delivered++;
             dropped+=gone;
             readMs+=Since(shot.Started);

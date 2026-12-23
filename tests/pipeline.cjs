@@ -81,6 +81,17 @@ function world({dir,hz,gpu,extra,draw,transfer,slow=transfer*.1,fast=transfer*.1
   };
   return w;
 }
+// The real FrameFilter.cs. It only uses arithmetic, so a few words turn it into
+// JavaScript. A statement that this does not know is a syntax error.
+function frameFilter(file=path.join(__dirname,'../desktop/FrameFilter.cs')){
+  const body=fs.readFileSync(file,'utf8').replace(/\/\/.*/g,'').match(/sealed class FrameFilter\s*\{([\s\S]*)\}/)[1]
+    .replace(/\(int\)\(/g,'Math.trunc(').replace(/new double\[(\d+)\]/g,'Array($1).fill(0)')
+    .replace(/\[\.\.(.*)\];/g,'.slice(0,$1);').replace(/Array\.Sort\((\w+)\)/g,'$1.sort((a,b)=>a-b)')
+    .replace(/Math\.(Min|Max|Round)/g,(_,name)=>'Math.'+name.toLowerCase()).replace(/\.Length/g,'.length')
+    .replace(/(?:public |static |readonly )*(?:double\[\]|double|int|bool|void) (\w+)\(([^)]*)\)(?=\s*\{)/g,(_,name,list)=>'function '+name+'('+list.replace(/(?:double\[\]|double|int|bool) /g,'')+')')
+    .replace(/(?:public |readonly )*\b(?:double\[\]|double|int|bool) (?=\w)/g,'let ');
+  return Function(body+';return {Extra,Missed:typeof Missed==="undefined"?null:Missed,get Period(){return Period;}};')();
+}
 const options=(target,frames,rest)=>({preset:'detail',compare:false,split:50,indicator:true,fgIndicator:true,showFps:true,frames,dynamicFps:target,fgEngine:'builtin',...rest});
 
 // source, hz, target: frames a second. gpu: ms for one real frame, extra: how
@@ -88,8 +99,8 @@ const options=(target,frames,rest)=>({preset:'detail',compare:false,split:50,ind
 // transfer: ms to read a picture back (.4), upload it on the page (.5) and copy
 // it on the GPU (.1). shared: capture and rendering use the same GPU.
 async function run({dir=path.join(__dirname,'../extension'),source=60,hz=165,target=90,frames=0,gpu=8,draw=1,transfer=8,
-    width=2560,height=1440,native=[2560,1440],browser=false,hdr=true,upscale=true,mode='aggressive',shared=false,
-    extra=1.7,seconds=6,start=100,twins=0,twinGuard=true,packed=false,slow,fast}={}){
+    width=2560,height=1440,native=[2560,1440],browser=false,hdr=true,upscale=true,mode='aggressive',shared=false,rules,
+    extra=1.7,seconds=6,start=100,twins=0,updates=0,repeats=0,late=0,change=()=>.6,small=.04,packed=false,slow,fast}={}){
   const w=world({dir,hz,gpu,extra,draw,transfer,slow,fast});
   const listeners={},sent=[],intervals=[];
   const legacy=!/slot/.test(fs.readFileSync(path.join(dir,'player.js'),'utf8'));
@@ -104,32 +115,21 @@ async function run({dir=path.join(__dirname,'../extension'),source=60,hz=165,tar
   let hostFree=0,lost=0,pending=false,waiting=null,showing=-1,stale=0;
   if(!legacy)w.upload=layout=>stale+=slotOwner[layout.offset/size]!==showing;
   const settings=options(target,frames,{mode,upscale});
-  function send(when,index,time,slot){
+  function send(when,index,time,slot,gone){
     slotOwner[slot]=index;
     const data={timestamp:time*1000,settings:{...settings},half:false,factor:1,packed:hdr && !legacy && packed};
-    if(!legacy)Object.assign(data,{slot,lost});
-    lost=0;
+    if(!legacy)Object.assign(data,{slot,lost:gone});
+    arrivals.push([time,index]);
     w.at(when+1,async()=>{showing=index;await listeners.message({data});});
   }
   // The GPU copies the picture, then the CPU reads it into shared memory.
   const read=now=>Math.max(now,hostFree,shared?w.free:0)+transfer*.4;
-  const queue=[];
-  // PlayerCapture.Early: a second update for the same video frame. The real one
-  // compares the pictures as well.
-  const gaps=[];
-  let previous=0,kept=-1e9,usual=0,gapCount=0;
-  function early(time){
-    const gap=time-previous;previous=time;
-    if(gap>0 && gap<200){
-      gaps[gapCount++%31]=gap;
-      if(gapCount%8===0 && gapCount>=16)usual=[...gaps].sort((a,b)=>a-b)[Math.floor(gaps.length*.7)];
-    }
-    if(usual && time-kept<usual*.55)return true;
-    kept=time;
-    return false;
-  }
+  const queue=[],arrivals=[],filter=frameFilter(rules);
+  // The part of the picture that differs from the last one sent. A whole number
+  // is a new video frame, the rest counts other updates since that frame.
+  let last=-1,sent0=-1e9;
+  const differs=index=>index===last?0:Math.floor(index)===Math.floor(last)?small:change(Math.floor(index));
   function capture(index,time,now){
-    if(early(time) && twinGuard && index%1)return;
     if(legacy){
       if(pending){waiting=[index,time];return;}
       pending=true;waiting=null;
@@ -137,19 +137,36 @@ async function run({dir=path.join(__dirname,'../extension'),source=60,hz=165,tar
       return;
     }
     // One picture being read and two behind it. The newest one is replaced.
-    if(queue.length>=3){queue[2]=[index,time];lost++;return;}
-    queue.push([index,time]);
+    if(queue.length>=3){queue[2]=[index,time,queue[2][2]+1];return;}
+    queue.push([index,time,0]);
     if(queue.length===1)readNext(now);
   }
   function readNext(now){
-    const done=hostFree=read(now);
-    w.at(done,function deliver(){
-      const [index,time]=queue[0],slot=slotFree.indexOf(true);
-      if(slot<0 && queue.length===1){w.at(w.main+1,deliver);return;}
-      if(slot<0)lost++;
-      else{slotFree[slot]=false;send(done,index,time,slot);}
-      queue.shift();
-      if(queue.length)readNext(done);
+    const done=hostFree=read(now),next=at=>{queue.shift();if(queue.length)readNext(at);};
+    w.at(done,()=>{
+      const [index,time,skipped]=queue[0],share=differs(index);
+      lost+=skipped;
+      if(!share){next(done);return;}
+      if(!filter.Extra(time,share,!lost)){deliver();return;}
+      // An extra update is only sent when nothing follows it.
+      const limit=done+Math.min(60,Math.max(8,filter.Period*1.3));
+      (function hold(){
+        if(queue.length>1)next(w.main);
+        else if(w.main>=limit)deliver();
+        else w.at(w.main+.1,hold);
+      })();
+      function deliver(){
+        const slot=slotFree.indexOf(true),at=Math.max(done,w.main);
+        if(slot<0 && queue.length===1){w.at(w.main+1,deliver);return;}
+        last=index;
+        if(slot<0)lost++;
+        else{
+          slotFree[slot]=false;
+          send(at,index,time,slot,filter.Missed?filter.Missed(time-sent0,lost):lost);
+          sent0=time;lost=0;
+        }
+        next(at);
+      }
     });
   }
   function toHost(m){
@@ -168,18 +185,31 @@ async function run({dir=path.join(__dirname,'../extension'),source=60,hz=165,tar
   listeners.sharedbufferreceived({getBuffer:()=>new ArrayBuffer(browser?size*slots:16),
     additionalData:{width,height,hdr,white:2.5,nativeWidth:native?.[0]||0,nativeHeight:native?.[1]||0,browser}});
   for(let i=0;i<5;i++)await turn();
-  let n=0;
+  let n=0,seed=11,other=0,due=start,held=0;
+  const random=()=>(seed=seed*16807%2147483647)/2147483647;
   for(const [f,ms] of intervals)for(let t=ms;t<end;t+=ms)w.at(t,f);
   for(let v=1;v*tick<end;v++){
     const now=v*tick;
-    // The browser puts a new source frame on the first refresh after it is due.
-    if(now>=start+n*1000/source){const index=++n;w.at(now+.2,()=>capture(index,now,now+.2));
+    // The browser puts a new source frame on the first refresh after it is due,
+    // or for the share "late" of frames one refresh after that.
+    if(now>=due && !held && random()<late)held=v+1;
+    if(now>=due && v>=held){
+      const index=++n;held=0;other=0;due=start+n*1000/source;w.at(now+.2,()=>capture(index,now,now+.2));
       // The window changes once more a refresh later, for this share of frames.
-      if(twins && Math.floor(index*twins)>Math.floor((index-1)*twins))w.at(now+tick+.2,()=>capture(index+.5,now+tick,now+tick+.2));}
+      if(twins && Math.floor(index*twins)>Math.floor((index-1)*twins))w.at(now+tick+.2,()=>capture(index+.5,now+tick,now+tick+.2));
+    }else if(n && random()<updates){
+      // Other updates of the window: "repeats" of them change nothing at all.
+      if(random()>=repeats)other+=.01;
+      const index=n+other;
+      w.at(now+.2,()=>capture(index,now,now+.2));
+    }
     await w.pump(now);
     await w.frame(now);
   }
-  return {...w.result(end,seconds,sent.filter(m=>m.type==='stats').map(m=>m.metrics).at(-1)||{}),stale};
+  const late1=arrivals.filter(([t])=>t>=end-(seconds-2)*1000);
+  return {inputs:sent.filter(m=>m.type==='stats').map(m=>m.metrics.fps),generated:w.engine.extra||0,
+    extras:late1.filter(([,i])=>i%1).length/(seconds-2),pictures:new Set(late1.map(([,i])=>Math.floor(i))).size/(seconds-2),
+    ...w.result(end,seconds,sent.filter(m=>m.type==='stats').map(m=>m.metrics).at(-1)||{}),stale};
 }
 
 // The extension on a playing video. late(n) delays the page's callback for
@@ -224,4 +254,4 @@ async function runExtension({dir=path.join(__dirname,'../extension'),source=60,h
   }
   return {...w.result(end,seconds,stats||{}),state:stats?.state,reason:stats?.reason};
 }
-module.exports={run,runExtension};
+module.exports={run,runExtension,frameFilter};
