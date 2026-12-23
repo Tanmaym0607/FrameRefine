@@ -315,7 +315,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.spare={};
     this.groups=new Map();
     this.settled=undefined;
-    this.relief=this.strain=this.late=this.raised=0;
+    this.relief=this.strain=this.late=this.raised=this.usual=0;
     this.patience=1500;
     this.resetHistory();
   }
@@ -1088,7 +1088,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       this.pending=(this.pending||0)+1;
       this.device.queue.onSubmittedWorkDone().then(()=>{
         this.busy=--this.pending>0;
-        if(this.measured || this.relief)this.pressure((performance.now()-start)/interval);
+        // Two frames close together make the interval short for a moment.
+        this.usual=this.usual?.98*this.usual+.02*interval:interval;
+        if(this.measured || this.relief)this.pressure((performance.now()-start)/Math.max(interval,this.usual));
       });
     }
   }

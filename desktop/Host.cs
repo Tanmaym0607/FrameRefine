@@ -337,7 +337,7 @@ sealed class Coordinator
         set{
             pipeline=value;
             if(value=="")return;
-            timings.Enqueue(DateTime.Now.ToString("HH:mm:ss ")+value);
+            timings.Enqueue(DateTime.Now.ToString("HH:mm:ss ")+value+" | "+Gpu.Speed());
             while(timings.Count>30)timings.Dequeue();
         }
     }
@@ -358,7 +358,7 @@ sealed class Coordinator
         statusAt=Environment.TickCount64;
         try {
             File.WriteAllText(Path.Combine(Bridge.Folder,"browser-status.json"),JsonSerializer.Serialize(new{
-                time=DateTime.Now.ToString("HH:mm:ss"),capture=CaptureStatus,pipeline=Pipeline,app=typeof(Coordinator).Assembly.GetName().Version?.ToString(3),
+                time=DateTime.Now.ToString("HH:mm:ss"),gpu=Gpu.Speed(),capture=CaptureStatus,pipeline=Pipeline,app=typeof(Coordinator).Assembly.GetName().Version?.ToString(3),
                 Enabled,Settings.Suspended,Settings.Power,Online,browsers=clients.Values.Select(r=>new{
                     r.Browser,r.Score,r.Reported,inUse=InUse(r),r.Scaled,window=r.Window!=IntPtr.Zero,age=Environment.TickCount64-r.At,
                     r.Stats?.State,r.Stats?.Reason,r.Stats?.Client,r.Stats?.Source,r.Stats?.Output,r.Stats?.Viewport,r.Stats?.Mode,r.Stats?.Path,r.Stats?.Fps,r.Stats?.Rendered,r.Stats?.Ms,r.Stats?.Refresh,r.Stats?.Timing}),
@@ -454,6 +454,31 @@ static class Gpu
     [DllImport("nvml.dll")] static extern int nvmlDeviceGetUtilizationRates(IntPtr handle,out Usage usage);
     [DllImport("nvml.dll")] static extern int nvmlDeviceGetPowerUsage(IntPtr handle,out uint watts);
     [DllImport("nvml.dll")] static extern int nvmlDeviceGetArchitecture(IntPtr handle,out uint architecture);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetClockInfo(IntPtr handle,int type,out uint mhz);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetMaxClockInfo(IntPtr handle,int type,out uint mhz);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetTemperature(IntPtr handle,int sensor,out uint degrees);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetEnforcedPowerLimit(IntPtr handle,out uint watts);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetCurrentClocksThrottleReasons(IntPtr handle,out ulong reasons);
+    // How fast the card runs right now, and what holds it back. Only read, for
+    // browser-status.json: a laptop can halve its speed without any other sign.
+    public static string Speed()
+    {
+        string load=Read();
+        if(unavailable)return load;
+        try{
+            var items=new List<string>{load};
+            if(nvmlDeviceGetClockInfo(handle,0,out uint now)==0 && nvmlDeviceGetMaxClockInfo(handle,0,out uint top)==0)items.Add($"core {now} of {top} MHz");
+            if(nvmlDeviceGetClockInfo(handle,2,out now)==0 && nvmlDeviceGetMaxClockInfo(handle,2,out top)==0)items.Add($"memory {now} of {top} MHz");
+            if(nvmlDeviceGetTemperature(handle,0,out uint degrees)==0)items.Add(degrees+" C");
+            if(nvmlDeviceGetEnforcedPowerLimit(handle,out uint limit)==0)items.Add($"limit {limit/1000.0:F0} W");
+            if(nvmlDeviceGetCurrentClocksThrottleReasons(handle,out ulong why)==0){
+                var names=new (ulong Bit,string Name)[]{(1,"idle"),(2,"set clocks"),(4,"power limit"),(8,"hardware slowdown"),(0x20,"warm"),(0x40,"hot"),(0x80,"power brake"),(0x100,"display clocks")};
+                var held=names.Where(n=>(why&n.Bit)!=0).Select(n=>n.Name).ToArray();
+                items.Add(held.Length>0?"held back by: "+string.Join(", ",held):"not held back");
+            }
+            return string.Join("  ·  ",items);
+        }catch(Exception e) when(e is DllNotFoundException or EntryPointNotFoundException){return load;}
+    }
     // 2: AI cores that know FP8 (RTX 40, RTX 50), 1: 16 bits (RTX 20, RTX 30), 0: none.
     public static int Cores()
     {
