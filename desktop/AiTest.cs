@@ -14,7 +14,7 @@ static unsafe class AiTest
 {
     // The whole test, in milliseconds.
     const long Limit=340000;
-    record Result(string Model,string? Error,double Start,double First,double Frame,double Slowest,double Match,int Height,int Width);
+    record Result(string Model,string? Error,double Start,double First,double Frame,double Slowest,double Match,int Height,int Width,double Live=0,string? Card=null);
 
     public static void Run(string folder,string? model=null)
     {
@@ -37,7 +37,7 @@ static unsafe class AiTest
             string planes="";
             Result? Measure(string kind,string size="512x512")
             {
-                string name=kind+(kind.StartsWith("try-")?"":planes+"-"+size);
+                string name=kind+(kind.StartsWith("try-")?"":(kind.StartsWith("lite-")?"":planes)+"-"+size);
                 if(done.TryGetValue(name,out var known))return known;
                 // The best comes first, so what does not fit in the time matters least.
                 int left=(int)Math.Min(120000,Limit-limit.ElapsedMilliseconds);
@@ -57,13 +57,20 @@ static unsafe class AiTest
                 File.Delete(part);
                 all.Add(JsonSerializer.Deserialize<JsonElement>(text));
                 var r=JsonSerializer.Deserialize<Result>(text)!;
-                Say(r.Error!=null?"  "+r.Error:$"  {r.Frame:0.0} ms, start {r.Start/1000:0.0} s"+(r.Match>0?$", picture {r.Match:0.0} dB":""));
+                Say(r.Error!=null?"  "+r.Error:$"  {r.Frame:0.0} ms, start {r.Start/1000:0.0} s"+(r.Live>0?$", at 60 FPS {r.Live:0.0} ms":"")+(r.Match>0?$", picture {r.Match:0.0} dB":"")+(r.Card!=null?Environment.NewLine+"  "+r.Card:""));
                 lock(notes)File.WriteAllText(Path.Combine(folder,name+".log"),(r.Error??"")+Environment.NewLine+notes);
                 Report();
                 // The larger models take 70 MB each.
-                try{if(!name.StartsWith("try-"))File.Delete(Path.Combine(folder,name+".onnx"));}catch(IOException){}catch(UnauthorizedAccessException){}
+                try{if(!name.StartsWith("try-") && !name.StartsWith("lite-"))File.Delete(Path.Combine(folder,name+".onnx"));}catch(IOException){}catch(UnauthorizedAccessException){}
                 return done[name]=r;
             }
+            // Transformer Lite in a whole 1080p frame, for live video.
+            var lite=new List<(string Name,double Live)>();
+            foreach(var own in Directory.GetFiles(folder,"lite-*.onnx")){
+                var words=Path.GetFileNameWithoutExtension(own).Split('-');
+                if(Measure("lite-"+words[1],words[2]) is {Error:null} r && r.Match>30)lite.Add((words[1],r.Live));
+            }
+            if(lite.Count>0)Measure("lite-"+lite.MinBy(l=>l.Live).Name+"-replay","1088x1920");
             // First the current model, then the same sums in other orders, see AiPlan.
             var now=Measure("fp8");
             if(now?.Error!=null){planes="-planes";if(Measure("fp8")?.Error!=null)planes="";}
@@ -98,6 +105,42 @@ static unsafe class AiTest
         Report();
     }
 
+    // Lite: whole numbers in and out, back to back and at the pace of a video.
+    static Result Lite(string folder,string name,int h,int w)
+    {
+        var settings=new Dictionary<string,string>();
+        if(name.Contains("-replay"))settings["enable_cuda_graph"]="1";
+        var clock=Stopwatch.StartNew();
+        using var engine=new AiEngine(Path.Combine(AiPackage.Folder,"onnxruntime.dll"),Path.Combine(folder,name.Replace("-replay","")+".onnx"),true,settings);
+        double started=clock.Elapsed.TotalMilliseconds;
+        int count=h*w;
+        int* x=(int*)NativeMemory.AlignedAlloc((nuint)(4L*count),4096),y=(int*)NativeMemory.AlignedAlloc((nuint)(4L*count),4096);
+        var given=File.ReadAllBytes(Path.Combine(folder,$"lite-in-{h}x{w}.bin"));
+        Marshal.Copy(given,0,(nint)x,4*count);
+        nint a=engine.Whole(x,new long[]{1,1,h,w}),b=engine.Whole(y,new long[]{1,4,h/2,w/2});
+        double Once(){clock.Restart();engine.Run(a,b);return clock.Elapsed.TotalMilliseconds;}
+        double first=Once();
+        var times=new List<double>();
+        var whole=Stopwatch.StartNew();
+        while(whole.ElapsedMilliseconds<2500)times.Add(Once());
+        times.Sort();
+        // The card may run slower when it has pauses, as in a video.
+        var live=new List<double>();
+        string card="";
+        whole.Restart();
+        for(int i=1;whole.ElapsedMilliseconds<5000;i++){
+            live.Add(Once());
+            if(i==200)card=Gpu.Speed();
+            while(whole.Elapsed.TotalMilliseconds<i*1000/60d)System.Threading.Thread.Sleep(whole.Elapsed.TotalMilliseconds<i*1000/60d-3?1:0);
+        }
+        live.Sort();
+        var want=File.ReadAllBytes(Path.Combine(folder,$"lite-out-{h}x{w}.bin"));
+        double sum=0;
+        // The last byte is signed, the others are not. Both count from the middle.
+        for(long i=0;i<4L*count;i++){double d=((byte*)y)[i]-want[i];if(Math.Abs(d)>200)d=256-Math.Abs(d);sum+=d*d;}
+        return new(name,null,started,first,times[times.Count/2],live[(int)(live.Count*.95)],sum==0?99:10*Math.Log10(65025/(sum/(4L*count))),h,w,live[live.Count/2],card);
+    }
+
     // The name ends with height x width of the picture that goes in.
     static void One(string folder,string name)
     {
@@ -111,6 +154,11 @@ static unsafe class AiTest
         if(words.Contains("replay"))settings["enable_cuda_graph"]="1";
         int h=int.Parse(size[0]),w=int.Parse(size[1]),oh=2*h-128,ow=2*w-128;
         Result result;
+        if(name.StartsWith("lite-")){
+            try{result=Lite(folder,name,h,w);}catch(Exception e){result=new(name,e.Message,0,0,0,0,0,h,w);}
+            File.WriteAllText(part,JsonSerializer.Serialize(result));
+            return;
+        }
         try{
             var clock=Stopwatch.StartNew();
             // The same model as the app makes from the trained weights.

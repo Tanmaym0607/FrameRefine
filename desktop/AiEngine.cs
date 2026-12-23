@@ -132,6 +132,15 @@ sealed unsafe class AiEngine : IDisposable
         pinned.Add(value);
         return value;
     }
+    // Whole numbers of 32 bits.
+    public nint Whole(int* data,long[] shape)
+    {
+        long count=1;foreach(long n in shape)count*=n;
+        nint value;
+        fixed(long* s=shape)Check(((delegate* unmanaged<nint,void*,nuint,long*,nuint,int,nint*,void*>)api[49])(memory,data,(nuint)(4*count),s,(nuint)shape.Length,6,&value));
+        pinned.Add(value);
+        return value;
+    }
     // RGBA pixels, each as one whole number.
     public nint Pixels(byte* data,int height,int width)
     {
