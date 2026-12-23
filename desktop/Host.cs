@@ -453,6 +453,14 @@ static class Gpu
     [DllImport("nvml.dll")] static extern int nvmlDeviceGetMemoryInfo(IntPtr handle,out Memory info);
     [DllImport("nvml.dll")] static extern int nvmlDeviceGetUtilizationRates(IntPtr handle,out Usage usage);
     [DllImport("nvml.dll")] static extern int nvmlDeviceGetPowerUsage(IntPtr handle,out uint watts);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetArchitecture(IntPtr handle,out uint architecture);
+    // 2: AI cores that know FP8 (RTX 40, RTX 50), 1: 16 bits (RTX 20, RTX 30), 0: none.
+    public static int Cores()
+    {
+        Read();
+        try{return !unavailable && nvmlDeviceGetArchitecture(handle,out uint a)==0 && a<100?a>=8?2:a>=6?1:0:0;}
+        catch(Exception e) when(e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException){return 0;}
+    }
     static IntPtr handle;
     static bool unavailable;
     public static string Read()
