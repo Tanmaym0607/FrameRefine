@@ -386,9 +386,9 @@ globalThis.FrameRefineShaders = (() => {
     let contrast = high-low;
     let fine = u.detail>.5 && u.strength>.5;
     var y = c.x;
-    if(u.aggressive<.5 && !fine){
-      // Efficient and Balanced: a sharp cubic instead of blending two pixels.
-      // It takes four more reads.
+    if(u.aggressive<.5){
+      // A sharp cubic instead of blending two pixels. It takes four more reads.
+      // Aggressive gains nothing from it on compressed video and flickers more.
       let at=uv*n-.5;let o=floor(at);let f=at-o;
       let w0=f*(-.5+f*(1.-.5*f));let w3=f*f*(-.5+.5*f);
       let w1=1.+f*f*(-2.5+1.5*f);let w2=f*(.5+f*(2.-1.5*f));
