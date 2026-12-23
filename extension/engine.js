@@ -587,7 +587,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     // Everything after the prediction. It changes what is on the screen.
     const rest=(encoder,enc,staged)=>this.complete(encoder,enc,{level,interval,rate,wants,steady,temporal,resized,model,desired},staged);
     if(this.meter && !this.meter.busy)this.meter.used=0;
-    const encoder=d.createCommandEncoder(), enc=encoder.beginComputePass(this.stamp());
+    const encoder=d.createCommandEncoder();
+    // Taken apart, the frame goes in one go.
+    const parts=!wants && this.dissect(encoder),enc=parts||encoder.beginComputePass(this.stamp());
     const unpack=opts.player?.packed?'playerPacked':'playerDecode';
     if(this.fgOnly){
       // Keep the source pixels. No reconstruction or history blend.
@@ -749,6 +751,47 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   load(ms) {this.free=Math.max(this.free||0,performance.now())+ms;}
   // Motion, the display and the picture of generated frames, in ms.
   get closing() {return .4+.5*this.fresh.width*this.fresh.height/2e6;}
+
+  // Now and then one real frame is taken apart: every shader gets a pass and two
+  // timestamps of its own. For the status, to see where the time goes.
+  dissect(encoder) {
+    const m=this.meter;
+    if(!m || m.busy || this.job || performance.now()<(this.nextLook||0))return null;
+    const d=this.device,most=64;
+    m.parts??={set:d.createQuerySet({type:'timestamp',count:2*most}),
+      from:d.createBuffer({size:16*most,usage:GPUBufferUsage.QUERY_RESOLVE|GPUBufferUsage.COPY_SRC}),
+      to:d.createBuffer({size:16*most,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ})};
+    if(m.reading)return null;
+    this.nextLook=performance.now()+4000;
+    const {parts}=m,names=[];let pass;
+    const next=label=>{
+      pass?.end();
+      const at=names.length<most?names.push(label)-1:-1;
+      pass=encoder.beginComputePass(at<0?undefined:{timestampWrites:{querySet:parts.set,beginningOfPassWriteIndex:2*at,endOfPassWriteIndex:2*at+1}});
+    };
+    return {
+      setPipeline:p=>{next(p.label);pass.setPipeline(p);},
+      setBindGroup:(...a)=>pass.setBindGroup(...a),
+      dispatchWorkgroups:(...a)=>pass.dispatchWorkgroups(...a),
+      end:()=>{
+        pass?.end();
+        const n=names.length;
+        encoder.resolveQuerySet(parts.set,0,2*n,parts.from,0);
+        encoder.copyBufferToBuffer(parts.from,0,parts.to,0,16*n);
+        m.reading=true;
+        Promise.resolve().then(()=>parts.to.mapAsync(GPUMapMode.READ,0,16*n)).then(()=>{
+          const t=new BigUint64Array(parts.to.getMappedRange(0,16*n)),sum={};
+          names.forEach((name,i)=>{
+            // The layers of a network count as one.
+            const key=/^Lite (block|first|last)/.test(name)?name.slice(5,10):/ \S*$/.test(name) && !/^Lite/.test(name)?'CNN':name.replace('Lite ','');
+            sum[key]=(sum[key]||0)+Math.max(0,Number(t[2*i+1]-t[2*i])/1e6);
+          });
+          parts.to.unmap();m.reading=false;
+          this.anatomy=Object.entries(sum).filter(([,ms])=>ms>=.05).map(([k,ms])=>k+' '+ms.toFixed(1)).join(' ');
+        }).catch(()=>{});
+      }
+    };
+  }
 
   // How long the GPU works on a real frame, for the status. One frame at a time,
   // and only on cards with a clock.
