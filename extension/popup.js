@@ -66,7 +66,7 @@
     '<div class="row"><span class="caption" id="version"></span><button id="checkUpdate">Check now</button></div>'+
     '<div id="updateProgress" hidden><i></i></div><p class="note" id="updateNote" role="status"></p></article>':'')+'</div>'+
     '<div class="stack"><article>'+head('Video sources')+
-    (desktop?check('players','Enhance players and browsers without the extension'):check('hdrPriority','RTX Video HDR compatibility'))+
+    (desktop?check('players','Enhance videos without the extension'):check('hdrPriority','RTX Video HDR compatibility'))+
     check('nativeHdr','Upscale native HDR in fullscreen')+
     '<p id="hdrNote" class="note"></p></article></div></section>'+
     '<div class="links"><span id="connection"></span>'+(desktop?'<button id="folder">Open extension folder ↗</button>':'')+'</div>'+
@@ -181,13 +181,13 @@
     show('multiplierRow',s.frames>1);show('dynamicFpsRow',s.frames===0);
     for(const key of Object.keys(descriptions))if($(key+'Row')?.hidden){$(key+'Help').hidden=true;document.querySelector('[data-info="'+key+'"]').setAttribute('aria-expanded',false);}
     $('generationInfo').textContent=!fg?'Original frame rate':m?.interpolating?'Generating intermediate frames':'Built-in motion interpolation';
-    $('qualityNote').textContent=s.compare&&s.upscale?s.split+'% of the picture is the original, '+(100-s.split)+'% is enhanced. Turn off Split preview to enhance everything.':architecture==='cnn'?descriptions.mode[fixed]:descriptions.architecture[architecture];
+    $('qualityNote').textContent=architecture==='cnn'?descriptions.mode[fixed]:descriptions.architecture[architecture];
     if(desktop && s.upscale && architecture==='lite'){
       const playing=m?.state==='Active' && !!m.model;
       $('qualityNote').textContent=m?.note || (!playing?'Lite starts with the next video.':
         m.model.startsWith('Transformer')?m.model+' is running.':'This video is enhanced by the browser extension, which uses the CNN.');
     }
-    $('hdrNote').textContent=s.nativeHdr?'Fullscreen HDR uses Windows HDR capture. SDR uses the separate RTX Video HDR path.':'Native HDR stays in the original player.';
+    $('hdrNote').textContent=s.nativeHdr?'HDR videos are upscaled in full screen only.':'HDR videos are left as they are.';
     const active=data.enabled && m?.state==='Active';
     $('status').classList.toggle('on',!!active);
     $('status').textContent=s.suspended?'Paused':!data.enabled?'Inactive':m?.state||'Ready';

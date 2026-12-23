@@ -8,27 +8,26 @@ window.openImageStudio=function(state){
       <div class="toolbar">
         <button id="chooseImage">Open file</button>
         <input type="file" accept="image/png,image/jpeg,image/webp,image/bmp,video/mp4,video/webm,video/quicktime,video/x-matroska,.mkv,.mov,.m4v" hidden id="imageFile">
-        <label>Architecture<select id="imageArchitecture"><option value="transformer">Transformer</option><option value="cnn">CNN</option></select></label>
+        <label><span class="caption">Architecture<button class="info" type="button" id="aboutImage" aria-label="About this model">i</button></span><select id="imageArchitecture"><option value="transformer">Transformer</option><option value="cnn">CNN</option></select></label>
         <label id="imageModelBox">Model<select id="imageModel">
           <option value="efficient">Efficient</option><option value="balanced">Balanced</option>
           <option value="max">Quality</option><option value="aggressive">Aggressive</option>
         </select></label>
-        <button class="info" id="aboutImage" aria-label="About this model">i</button>
         <label>Scale<select id="imageScale"><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option></select></label>
+        <span class="end"><button id="pause" hidden>Pause</button>
         <button id="processImage" disabled class="primary">Upscale</button>
         <button id="saveImage" disabled>Save PNG</button>
-        <button id="convert" hidden class="primary">Convert video</button>
-        <button id="pause" hidden>Pause</button>
+        <button id="convert" hidden class="primary">Convert video</button></span>
       </div>
       <p class="help" id="imageHelp" hidden></p>
       <div class="links"><span id="imageStatus" role="status">Choose a picture or a video.</span></div>
-      <div class="actions" id="frameRow" hidden><small>Preview frame</small>
-        <input aria-label="Preview frame" type="range" min="0" max="1000" value="0" id="frameAt"><small id="frameTime"></small></div>
       <progress id="progress" hidden></progress>
       <div id="viewport" class="viewport">
         <div id="empty" class="empty"><h2>Drop a picture or a video here</h2><p class="note">Compare the original and the result before you save anything.</p></div>
         <canvas tabindex="0" hidden id="picture" class="picture" aria-label="Comparison preview"></canvas>
       </div>
+      <div class="actions" id="frameRow" hidden><small>Frame</small>
+        <input aria-label="Frame to preview" type="range" min="0" max="1000" value="0" id="frameAt"><small id="frameTime"></small></div>
       <div class="actions"><small>Original</small>
         <input aria-label="Comparison divider" type="range" min="0" max="100" value="50" id="wipe" disabled>
         <small>Upscaled</small><button id="zoom" disabled>100%</button>
@@ -63,12 +62,12 @@ window.openImageStudio=function(state){
     $('imageModelBox').hidden=on;
     run.disabled=!running && (!source || on && !found?.head);
     run.textContent=running?'Cancel':movie?'Preview frame':'Upscale';
-    $('saveImage').hidden=!!movie;
+    $('saveImage').hidden=!!movie || running;
     $('convert').hidden=!movie || running;
     $('convert').disabled=on && !found?.head;
     run.classList.toggle('primary',!movie);
     $('pause').hidden=!converting;
-    $('frameRow').hidden=!movie;
+    $('frameRow').hidden=!movie || converting;
     if(!on){$('imageNote').textContent='';return;}
     if(!found?.head){
       $('imageNote').textContent=found?.message || 'The Transformer is not trained yet. It appears here on its own once training has made a first version.';
