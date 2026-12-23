@@ -8,6 +8,19 @@ using System.Text.Json;
 
 namespace FrameRefine;
 
+// Other ways to put the same sums, to find the fastest for NVIDIA's engine.
+// All of them make sets of 64 pixels once for each attention, before its norm,
+// and leave the scores in 16 bits. "a" is the base, other letters change it:
+// b Whole: attention is one ONNX operator, which the engine may not split up.
+// c Picture: the numbers lie as planes between the steps and Transpose makes the
+//   sets. Otherwise they are a list of pixels and Gather sorts them in one step.
+// d Dense: the wide layers are MatMul on the list. Otherwise 1 x 1 convolutions
+//   on planes, so that no wide tensor turns.
+sealed record AiPlan(bool Whole,bool Picture,bool Dense)
+{
+    public static AiPlan? Named(string letters)=>letters.Any(x=>x is <'a' or >'d')?null:new(letters.Contains('b'),letters.Contains('c'),letters.Contains('d'));
+}
+
 // Writes a trained transformer (.frt) as an ONNX model for one picture size.
 // The same sums as model.py of the training. Nothing is trained or measured
 // here: FP8 reaches so far that one range fits every layer after its norm.
@@ -147,18 +160,7 @@ sealed class AiModel
         float step=MathF.Pow(2,MathF.Floor(MathF.Log2(Math.Max(Math.Abs(x),1/64f)))-3);
         return MathF.Round(x/step)*step;
     }
-    string RoundWeight(string name,string value)
-    {
-        // The unit decides where the steps fall. Take the best of nine.
-        var v=Read(name,out _);float top=0,best=0;double least=double.MaxValue;
-        foreach(float x in v)top=Math.Max(top,Math.Abs(x));
-        for(int i=0;i<9;i++){
-            float unit=top/448*MathF.Pow(2,i/8f);double error=0;
-            foreach(float x in v){double e=x-Eighth(x/unit)*unit;error+=e*e;}
-            if(error<least){least=error;best=unit;}
-        }
-        return Round(value,best*448);
-    }
+    string RoundWeight(string name,string value)=>Round(value,Unit(Read(name,out _))*448);
     string Reshape(string x,params int[] shape)=>Add("Reshape",new[]{x,Longs(shape)});
     string Turn(string x,params int[] order)=>Add("Transpose",new[]{x},("perm",order));
     string Cut(string x,int axis,int from,int to)=>Add("Slice",new[]{x,Longs(from),Longs(to),Longs(axis)});
@@ -182,12 +184,170 @@ sealed class AiModel
         return Add("Concat",new[]{Cut(x,axis,at,size),Cut(x,axis,0,at)},("axis",axis));
     }
 
+    // ---- The same sums in fewer moves ------------------------------------------
+    // Rounds like Round, but every reader gets its own way back from FP8: only a
+    // DequantizeLinear right in front of the matrix work melts into it.
+    string Fine(string value,float unit)
+    {
+        string u=Number(unit),zero=Constant("zero8",Kind.Eight,Array.Empty<int>(),new byte[1]);
+        if(!rounded.TryGetValue(value,out var small))rounded[value]=small=Add("QuantizeLinear",new[]{value,u,zero});
+        return Add("DequantizeLinear",new[]{small,u,zero});
+    }
+    // The unit of weights decides where the steps fall. Take the best of nine.
+    static float Unit(ReadOnlySpan<float> v)
+    {
+        float top=0,best=0;double least=double.MaxValue;
+        foreach(float x in v)top=Math.Max(top,Math.Abs(x));
+        for(int i=0;i<9;i++){
+            float unit=top/448*MathF.Pow(2,i/8f);double error=0;
+            foreach(float x in v){double e=x-Eighth(x/unit)*unit;error+=e*e;}
+            if(error<least){least=error;best=unit;}
+        }
+        return best;
+    }
+    // x times weights (rows give, columns take) plus bias. As a convolution x is
+    // planes, otherwise the last axis is the one that is worked on.
+    string Layer(string x,string name,float[] weight,float[] bias,int rows,bool planes=false)
+    {
+        int columns=weight.Length/rows;string w,b;
+        if(planes){
+            w=Numbers(name+".planes",weight,new[]{rows,columns,1,1});b=Numbers(name+".add",bias,new[]{rows});
+        }else{
+            var t=new float[weight.Length];
+            for(int r=0;r<rows;r++)for(int c=0;c<columns;c++)t[c*rows+r]=weight[r*columns+c];
+            w=Numbers(name+".list",t,new[]{columns,rows});b=Numbers(name+".add",bias,new[]{rows});
+        }
+        if(Eight(name)){x=Fine(x,Range/448);w=Fine(w,Unit(weight));}
+        return planes?Add("Conv",new[]{x,w,b},("kernel_shape",new[]{1,1})):Add("Add",new[]{Add("MatMul",new[]{x,w}),b});
+    }
+    string Layer(string x,string name,bool planes=false)
+    {
+        var w=Read(name+".weight",out var s).ToArray();
+        return Layer(x,name,w,Read(name+".bias",out _).ToArray(),s[0],planes);
+    }
+    // One of the three equal parts of the layer that asks, offers and answers.
+    string Third(string x,string name,int part)
+    {
+        var w=Read(name+".weight",out var s);var b=Read(name+".bias",out _);int rows=s[0]/3,all=rows*s[1];
+        return Layer(x,name+"."+"qkv"[part],w.Slice(part*all,all).ToArray(),b.Slice(part*rows,rows).ToArray(),rows);
+    }
+    // Attention in sets of 64: count x 64 x Dim in and out.
+    string Attend(string t,int index,bool whole)
+    {
+        string name="parts."+index,z=Norm(t,name),q=Third(z,name+".qkv",0),k=Third(z,name+".qkv",1),v=Third(z,name+".qkv",2);
+        int heads=Dim/16;
+        string Heads(string x,params int[] order)=>Turn(Reshape(x,-1,64,heads,16),order);
+        v=Heads(v,0,2,1,3);
+        // The first step works on numbers too large for 16 bits, see Precise.
+        bool full=index==0 && half;
+        if(full){
+            string small=Number(1/64f),score=Add("MatMul",new[]{Add("Mul",new[]{Heads(q,0,2,1,3),small}),Add("Mul",new[]{Heads(k,0,2,3,1),small})});
+            score=Add("Mul",new[]{Add("Cast",new[]{score},("to",(int)Kind.Float)),Number(1024,true)});
+            score=Add("Softmax",new[]{Add("Add",new[]{score,Mask(name,heads,true)})},("axis",-1));
+            z=Add("MatMul",new[]{Add("Cast",new[]{score},("to",(int)Kind.Half)),v});
+        }else if(whole){
+            z=Add("Attention",new[]{Heads(q,0,2,1,3),Heads(k,0,2,1,3),v,Mask(name,heads,false)},("scale",.25f));
+        }else{
+            // Exactly this order is what the engine knows as one step. Its version
+            // in FP8 needs heads twice as wide and no table, so this stays 16 bits.
+            string score=Add("MatMul",new[]{Add("Mul",new[]{Heads(q,0,2,1,3),Number(.25f)}),Heads(k,0,2,3,1)});
+            z=Add("MatMul",new[]{Add("Softmax",new[]{Add("Add",new[]{score,Mask(name,heads,false)})},("axis",-1)),v});
+        }
+        return Add("Add",new[]{t,Layer(Reshape(Turn(z,0,2,1,3),-1,64,Dim),name+".out")});
+    }
+    // From normed planes to what the step adds, also planes.
+    string Spread(string z,string name)
+    {
+        z=Conv(Layer(z,name+".enter",true),name+".near",3*Dim);
+        var two=Many("Split",new[]{z},2,("axis",1),("num_outputs",2));
+        return Layer(Add("Mul",new[]{two[0],Add("Gelu",new[]{two[1]},("approximate","tanh"))}),name+".leave",true);
+    }
+    // Two layers without anything between them are one.
+    string Remember(string x,int index)
+    {
+        string name="parts."+index;
+        var ask=Read(name+".ask.weight",out var s);var more=Read(name+".ask.bias",out _);
+        var keys=Read(name+".keys",out var k);var values=Read(name+".values",out _);
+        int inner=s[0],count=k[0];
+        var w=new float[count*Dim];var b=new float[count];
+        for(int p=0;p<count;p++)for(int j=0;j<inner;j++){
+            float by=.25f*keys[p*inner+j];b[p]+=by*more[j];
+            for(int c=0;c<Dim;c++)w[p*Dim+c]+=by*ask[j*Dim+c];
+        }
+        string z=Add("Softmax",new[]{Layer(Norm(x,name),name+".find",w,b,count)},("axis",-1)),v=Weight(name+".values");
+        if(Eight(name)){z=Fine(z,1/448f);v=Fine(v,Unit(values));}
+        return Add("Add",new[]{x,Add("MatMul",new[]{z,v})});
+    }
+    // Planes to sets of 64 and back, each with one Transpose.
+    string Sets(string y,bool far,int shift,int H,int W)
+    {
+        if(shift>0)y=Roll(Roll(y,-shift,H,2),-shift,W,3);
+        y=far?Turn(Reshape(y,Dim,H/64,8,8,W/64,8,8),1,3,4,6,2,5,0):Turn(Reshape(y,Dim,H/8,8,W/8,8),1,3,2,4,0);
+        return Reshape(y,H*W/64,64,Dim);
+    }
+    string Planes(string t,bool far,int shift,int H,int W)
+    {
+        t=far?Turn(Reshape(t,H/64,8,W/64,8,8,8,Dim),6,0,4,1,2,5,3):Turn(Reshape(t,H/8,W/8,8,8,Dim),4,0,2,1,3);
+        t=Reshape(t,1,Dim,H,W);
+        return shift>0?Roll(Roll(t,shift,H,2),shift,W,3):t;
+    }
+    // Which pixel stands at which place of the sets, and the other way round.
+    (string There,string Back) Order(bool far,int shift,int H,int W)
+    {
+        string name=$"order{(far?64:8)}.{shift}";
+        if(!known.Contains(name)){
+            var there=new int[H*W];var back=new int[H*W];
+            for(int y=0;y<H;y++)for(int x=0;x<W;x++){
+                int set=far?((y/64*8+y%8)*(W/64)+x/64)*8+x%8:y/8*(W/8)+x/8,place=far?y/8%8*8+x/8%8:y%8*8+x%8;
+                int from=(y+shift)%H*W+(x+shift)%W;
+                there[set*64+place]=from;back[from]=set*64+place;
+            }
+            Constant(name,Kind.Int,new[]{H*W},MemoryMarshal.AsBytes<int>(there));
+            Constant(name+".back",Kind.Int,new[]{H*W},MemoryMarshal.AsBytes<int>(back));
+        }
+        return (name,name+".back");
+    }
+    // All blocks, from planes to planes. Dense means nothing for a Picture.
+    string Blocks(string y,AiPlan plan,int H,int W)
+    {
+        int n=H*W/64;
+        if(!plan.Picture)y=Reshape(Turn(y,0,2,3,1),1,H*W,Dim);
+        for(int g=0;g<Groups;g++){
+            for(int k=0;k<4;k+=2){
+                bool far=k==2;int index=g*5+k,shift=g%2==0?0:far?32:4;string next="parts."+(index+1);
+                if(plan.Picture){
+                    string t=Sets(y,far,shift,H,W);
+                    // It works on each pixel alone, so it needs no move of its own.
+                    if(k==0 && g>0)t=Remember(t,index-1);
+                    t=Attend(t,index,plan.Whole);
+                    string normed=Planes(Norm(t,next),far,shift,H,W);
+                    y=Add("Add",new[]{Planes(t,far,shift,H,W),Spread(normed,next)});
+                }else{
+                    var (there,back)=Order(far,shift,H,W);
+                    string t=Reshape(Add("Gather",new[]{y,there},("axis",1)),n,64,Dim);
+                    y=Add("Gather",new[]{Reshape(Attend(t,index,plan.Whole),1,H*W,Dim),back},("axis",1));
+                    string z=Norm(y,next);
+                    if(!plan.Dense)z=Reshape(Turn(Spread(Turn(Reshape(z,1,H,W,Dim),0,3,1,2),next),0,2,3,1),1,H*W,Dim);
+                    else{
+                        z=Turn(Conv(Turn(Reshape(Layer(z,next+".enter"),1,H,W,3*Dim),0,3,1,2),next+".near",3*Dim),0,2,3,1);
+                        var two=Many("Split",new[]{Reshape(z,1,H*W,3*Dim)},2,("axis",2),("num_outputs",2));
+                        z=Layer(Add("Mul",new[]{two[0],Add("Gelu",new[]{two[1]},("approximate","tanh"))}),next+".leave");
+                    }
+                    y=Add("Add",new[]{y,z});
+                }
+            }
+            if(!plan.Picture)y=Remember(y,g*5+4);
+        }
+        if(plan.Picture)y=Remember(Reshape(Turn(y,0,2,3,1),1,H*W,Dim),Groups*5-1);
+        return Turn(Reshape(y,1,H,W,Dim),0,3,1,2);
+    }
+
     // Where the parts of a frame are: H x W is the padded size, both multiples of 64.
     public static int Round64(int n)=>(n+2*Pad+63)/64*64;
 
     // bytes: RGBA pixels go in and out, otherwise numbers from 0 to 1 as planes.
     // outH, outW: the part of the enlarged picture to give back, from its corner.
-    public byte[] Write(int H,int W,int outH,int outW,bool fp8,bool half=true,bool bytes=true)
+    public byte[] Write(int H,int W,int outH,int outW,bool fp8,bool half=true,bool bytes=true,AiPlan? plan=null)
     {
         if(H%64!=0 || W%64!=0 || outH>2*H-4*Pad || outW>2*W-4*Pad)throw new ArgumentException("Wrong picture size.");
         this.half=half;eight=fp8;graph=new();made=0;known.Clear();rounded.Clear();
@@ -202,8 +362,8 @@ sealed class AiModel
             string red=Add("Sub",new[]{rest,Add("Mul",new[]{green,Whole(256)})});
             x=Add("Mul",new[]{Add("Cast",new[]{Add("Concat",new[]{red,green,blue},("axis",1))},("to",(int)kind)),Number(1/255f)});
         }
-        string picture=x,first=Conv(x,"enter"),y=Turn(first,0,2,3,1);
-        for(int g=0;g<Groups;g++)for(int k=0;k<5;k++){
+        string picture=x,first=Conv(x,"enter"),y=plan!=null?Blocks(first,plan,H,W):Turn(first,0,2,3,1);
+        if(plan==null)for(int g=0;g<Groups;g++)for(int k=0;k<5;k++){
             int index=g*5+k;string name="parts."+index;
             if(k is 0 or 2){
                 bool far=k==2;int shift=g%2==0?0:far?32:4;
@@ -240,7 +400,7 @@ sealed class AiModel
                 y=Add("Add",new[]{y,Add("MatMul",new[]{z,values})});
             }
         }
-        y=Add("Add",new[]{Conv(Turn(y,0,3,1,2),"gather"),first});
+        y=Add("Add",new[]{Conv(plan!=null?y:Turn(y,0,3,1,2),"gather"),first});
         y=Add("DepthToSpace",new[]{Conv(y,"leave")},("blocksize",2),("mode","CRD"));
         // Every pixel four times, as four channels that become a square of 2 x 2.
         string twice=Reshape(Add("Concat",new[]{picture,picture,picture,picture},("axis",1)),1,4,3,H,W);
@@ -255,7 +415,7 @@ sealed class AiModel
         graph.Text(2,"FrameRefine");
         graph.Part(11,bytes?Value("picture",Kind.Int,1,1,H,W):Value("picture",kind,1,3,H,W));
         graph.Part(12,bytes?Value("larger",Kind.Int,1,1,outH,outW):Value("larger",kind,1,3,outH,outW));
-        return new Writer().Int(1,10).Text(2,"FrameRefine").Part(7,graph).Part(8,new Writer().Text(1,"").Int(2,20)).Out.ToArray();
+        return new Writer().Int(1,10).Text(2,"FrameRefine").Part(7,graph).Part(8,new Writer().Text(1,"").Int(2,plan?.Whole==true?23:20)).Out.ToArray();
     }
     // What a place in a set of 64 adds to its score, from the table of distances.
     string Mask(string name,int heads,bool full)
