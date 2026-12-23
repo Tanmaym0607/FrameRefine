@@ -23,7 +23,8 @@ static unsafe class AiTest
         void Say(string text)=>File.AppendAllText(log,text+Environment.NewLine);
         File.WriteAllText(log,"");
         var all=new List<JsonElement>();
-        void Report()=>File.WriteAllText(report,JsonSerializer.Serialize(all,new JsonSerializerOptions{WriteIndented=true}));
+        // The window of the test waits for report.json, so it comes last.
+        void Report(bool end=false)=>File.WriteAllText(end?report:Path.Combine(folder,"report-so-far.json"),JsonSerializer.Serialize(all,new JsonSerializerOptions{WriteIndented=true}));
         // A wrong picture does not count, however fast it is.
         static bool Right(Result? r)=>r is {Error:null} && (r.Match==0 || r.Match>35);
         try{
@@ -66,11 +67,18 @@ static unsafe class AiTest
             }
             // Transformer Lite in a whole 1080p frame, for live video.
             var lite=new List<(string Name,double Live)>();
-            foreach(var own in Directory.GetFiles(folder,"lite-*.onnx")){
+            var files=Directory.GetFiles(folder,"lite-*.onnx");
+            Array.Sort(files,StringComparer.Ordinal);
+            foreach(var own in files){
                 var words=Path.GetFileNameWithoutExtension(own).Split('-');
                 if(Measure("lite-"+words[1],words[2]) is {Error:null} r && r.Match>30)lite.Add((words[1],r.Live));
             }
             if(lite.Count>0)Measure("lite-"+lite.MinBy(l=>l.Live).Name+"-replay","1088x1920");
+            // With files for Lite in the folder it is only about Lite.
+            if(files.Length>0){
+                foreach(var (name,r) in done)if(r.Error==null)Say($"{name}: {r.Live:0.0} ms at 60 FPS");
+                Say("Finished.");Report(true);return;
+            }
             // First the current model, then the same sums in other orders, see AiPlan.
             var now=Measure("fp8");
             if(now?.Error!=null){planes="-planes";if(Measure("fp8")?.Error!=null)planes="";}
@@ -102,7 +110,7 @@ static unsafe class AiTest
             foreach(var (name,r) in done)if(r.Error==null)Say($"{name}: {r.Frame:0.0} ms");
             Say("Finished.");
         }catch(Exception e){Say("Stopped: "+e.Message);}
-        Report();
+        Report(true);
     }
 
     // Lite: whole numbers in and out, back to back and at the pace of a video.
@@ -117,7 +125,16 @@ static unsafe class AiTest
         int* x=(int*)NativeMemory.AlignedAlloc((nuint)(4L*count),4096),y=(int*)NativeMemory.AlignedAlloc((nuint)(4L*count),4096);
         var given=File.ReadAllBytes(Path.Combine(folder,$"lite-in-{h}x{w}.bin"));
         Marshal.Copy(given,0,(nint)x,4*count);
-        nint a=engine.Whole(x,new long[]{1,1,h,w}),b=engine.Whole(y,new long[]{1,4,h/2,w/2});
+        // .ff: numbers in 16 bits instead of packed ones. .sl: the four numbers of a place lie together.
+        bool floats=name.Contains(".ff"),last=name.Contains(".sl");
+        nint a,b;Half* q=null;
+        if(floats){
+            Half* p=(Half*)NativeMemory.AlignedAlloc((nuint)(6L*count),4096);q=(Half*)NativeMemory.AlignedAlloc((nuint)(8L*count),4096);
+            for(int i=0;i<count;i++)for(int c=0;c<3;c++)p[(long)c*count+i]=(Half)((x[i]>>10*c&1023)/1023f);
+            a=engine.Tensor(p,(nuint)(6L*count),new long[]{1,3,h,w},true);b=engine.Tensor(q,(nuint)(8L*count),new long[]{1,16,h/2,w/2},true);
+        }else{
+            a=engine.Whole(x,new long[]{1,1,h,w});b=engine.Whole(y,last?new long[]{1,h/2,w/2,4}:new long[]{1,4,h/2,w/2});
+        }
         double Once(){clock.Restart();engine.Run(a,b);return clock.Elapsed.TotalMilliseconds;}
         double first=Once();
         var times=new List<double>();
@@ -137,7 +154,12 @@ static unsafe class AiTest
         var want=File.ReadAllBytes(Path.Combine(folder,$"lite-out-{h}x{w}.bin"));
         double sum=0;
         // The last byte is signed, the others are not. Both count from the middle.
-        for(long i=0;i<4L*count;i++){double d=((byte*)y)[i]-want[i];if(Math.Abs(d)>200)d=256-Math.Abs(d);sum+=d*d;}
+        int part=count/4;
+        for(int i=0;i<part;i++)for(int c=0;c<4;c++)for(int k=0;k<4;k++){
+            int expect=(byte)(want[4*(c*part+i)+k]+(k==3?128:0));
+            double got=floats?Math.Clamp(Math.Round((double)q[(long)(4*k+c)*part+i]+128),0,255):(byte)(((byte*)y)[4*(last?4*i+c:c*part+i)+k]+(k==3?128:0));
+            sum+=(got-expect)*(got-expect);
+        }
         return new(name,null,started,first,times[times.Count/2],live[(int)(live.Count*.95)],sum==0?99:10*Math.Log10(65025/(sum/(4L*count))),h,w,live[live.Count/2],card);
     }
 

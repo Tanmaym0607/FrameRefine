@@ -44,7 +44,8 @@ window.openImageStudio=function(state){
     aggressive:'16-channel neural ensemble with context-based texture synthesis. At 3× and 4× it also runs a second neural stage. Inferred details can be inaccurate.'};
   const architecture=$('imageArchitecture'),transformer=()=>architecture.value==='transformer',light=()=>architecture.value==='lite';
   const learned='Your own trained Transformer. It compares every area with its surroundings and stays faithful to the original. Best quality, and by far the slowest.';
-  const quick='The small model that also runs in live video. It uses the frames before, so the picture is calm. Much faster than the Transformer, made for long videos.';
+  const quick=()=>movie?'The small model that also runs in live video. It uses the frames before, so the picture is calm. Much faster than the Transformer, made for long videos.':
+    'The small model that also runs in live video. Much faster than the Transformer, which still gives the better picture.';
   let lite=null;
   // Only the CNN has modes.
   const chosen=()=>transformer() || light()?'max':model.value;
@@ -64,8 +65,7 @@ window.openImageStudio=function(state){
   function describe(){
     const on=transformer(),found=loaded.max;
     $('imageModelBox').hidden=on || light();
-    // Pictures get the full Transformer. Lite is for videos.
-    architecture.querySelector('[value=lite]').hidden=!lite || !movie;
+    architecture.querySelector('[value=lite]').hidden=!lite;
     run.disabled=!running && (!source || on && !found?.head);
     run.textContent=running?'Cancel':movie?'Preview frame':'Upscale';
     $('saveImage').hidden=!!movie || running;
@@ -108,7 +108,7 @@ window.openImageStudio=function(state){
     if(!source && !loaded.max?.head)architecture.value='cnn';
     describe();
   };
-  const help=()=>{$('imageHelp').textContent=transformer()?learned:light()?quick:info[model.value];describe();};
+  const help=()=>{$('imageHelp').textContent=transformer()?learned:light()?quick():info[model.value];describe();};
   $('aboutImage').onclick=()=>{$('imageHelp').hidden=!$('imageHelp').hidden;help();};
   help();
   function layout(){
@@ -158,7 +158,7 @@ window.openImageStudio=function(state){
       reset();
     }catch(e){report(e.message || 'This file cannot be opened.');}
   }
-  function close(){if(light())architecture.value=loaded.max?.head?'transformer':'cnn';source?.close();movie?.input.dispose();source=movie=null;}
+  function close(){source?.close();movie?.input.dispose();source=movie=null;}
   async function openMovie(file){
     const M=Mediabunny,input=new M.Input({source:new M.BlobSource(file),formats:M.ALL_FORMATS});
     try{
@@ -197,7 +197,7 @@ window.openImageStudio=function(state){
     if(!blob){report('PNG export failed.');return;}
     const link=document.createElement('a');
     link.href=URL.createObjectURL(blob);
-    link.download=filename.replace(/\.[^.]+$/,'')+'-'+(transformer()?'transformer':model.value)+'-'+scale.value+'x.png';
+    link.download=filename.replace(/\.[^.]+$/,'')+'-'+(transformer()?'transformer':light()?'transformer-lite':model.value)+'-'+scale.value+'x.png';
     link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000);
   },'image/png');
   const surface=(w,h)=>{
@@ -277,7 +277,40 @@ window.openImageStudio=function(state){
   // Transformer Lite in the live engine, with all the time it needs.
   async function neuralLite(engine,w,h){
     engine.liteModel=lite;
-    await engine.prepareLite(w,h);
+    await engine.prepareLite(w,h,false);
+  }
+  // A picture of any size at 2x with Transformer Lite, in tiles. The model works
+  // on squares of four pixels, so every tile starts on one.
+  async function liteTwice(engine,gpu,picture,note,failed){
+    const w=picture.width,h=picture.height,W=Math.ceil(w/4)*4,H=Math.ceil(h/4)*4,span=960,pad=48;
+    const flat=new OffscreenCanvas(W,H),x=flat.getContext('2d',{alpha:false});
+    // The last pixels again, where the picture ends inside a square.
+    if(W>w)x.drawImage(picture,w-1,0,1,h,w,0,W-w,h);
+    if(H>h)x.drawImage(picture,0,h-1,w,1,0,h,w,H-h);
+    if(W>w && H>h)x.drawImage(picture,w-1,h-1,1,1,w,h,W-w,H-h);
+    x.drawImage(picture,0,0);
+    const tw=Math.min(W,span+2*pad),th=Math.min(H,span+2*pad),nx=Math.ceil(W/span),ny=Math.ceil(H/span),d=engine.device;
+    await neuralLite(engine,tw,th);
+    const made=new OffscreenCanvas(2*w,2*h),to=made.getContext('2d',{alpha:false});
+    const texture=d.createTexture({size:[tw,th],format:'rgba8unorm',
+      usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT}),player={view:texture.createView()};
+    try{
+      for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){
+        if(cancelled)return null;
+        const px=i*span,py=j*span,sx=Math.max(0,Math.min(W-tw,px-pad)),sy=Math.max(0,Math.min(H-th,py-pad));
+        d.queue.copyExternalImageToTexture({source:flat,origin:[sx,sy]},{texture},[tw,th]);
+        engine.resetHistory();
+        engine.process({videoWidth:tw,videoHeight:th},{level:3,player,ow:2*tw,oh:2*th,upscale:true,interval:40,rate:1,compare:false,lite:'file'});
+        engine.flush();
+        const cw=2*Math.min(span,W-px),ch=2*Math.min(span,H-py);
+        to.drawImage(gpu,2*(px-sx),2*(py-sy),cw,ch,2*px,2*py,cw,ch);
+        await d.queue.onSubmittedWorkDone();
+        if(failed())throw Error(failed());
+        note(j*nx+i+1,nx*ny);
+        await breathe();
+      }
+      return made;
+    }finally{texture.destroy();}
   }
   const pace=()=>light()?{lite:'file'}:{};
   $('pause').onclick=()=>{
@@ -379,7 +412,7 @@ window.openImageStudio=function(state){
     let engine,texture,error;
     try{
       const factor=Number(scale.value),level=FrameRefineEngine.levelFor(chosen(),3);
-      const w=source.width,h=source.height,peak=transformer() && factor===3?4:factor;
+      const w=source.width,h=source.height,peak=(transformer() || light() && !movie) && factor===3?4:factor;
       if(Math.max(w,h)*peak>32767||w*h*peak*peak>90000000)throw Error('Output exceeds the canvas limit. Choose a smaller scale or crop the input.');
       const gpu=document.createElement('canvas');
       report('Preparing GPU…');
@@ -399,6 +432,25 @@ window.openImageStudio=function(state){
         return;
       }
       engine=await FrameRefineEngine.create(gpu,false,reason=>error=reason);
+      if(light() && !movie){
+        const passes=factor>2?2:1,began=performance.now();
+        let made=source;
+        for(let k=0;k<passes;k++){
+          made=await liteTwice(engine,gpu,made,(done,all)=>{progress.max=all;progress.value=done;
+            report('Processing tile '+done+' / '+all+(passes>1?' · pass '+(k+1)+' of 2':''));},()=>error);
+          if(!made || cancelled)return;
+        }
+        const [result,ctx]=surface(w*factor,h*factor);
+        ctx.imageSmoothingQuality='high';
+        ctx.drawImage(made,0,0,result.width,result.height);
+        ctx.globalCompositeOperation='destination-in';
+        ctx.drawImage(source,0,0,result.width,result.height);
+        ctx.globalCompositeOperation='source-over';
+        output=result;wipe.disabled=$('saveImage').disabled=false;draw();
+        const seconds=(performance.now()-began)/1000;
+        report(w+' × '+h+' → '+result.width+' × '+result.height+' · Transformer Lite · '+seconds.toFixed(seconds<10?2:0)+' s');
+        return;
+      }
       if(light()){
         await neuralLite(engine,w,h);
         if(cancelled)return;

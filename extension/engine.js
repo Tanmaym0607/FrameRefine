@@ -257,15 +257,17 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.refused[key]={note,until:performance.now()+pause};
     this.liteNote=note;
   }
-  async prepareLite(w,h) {
+  // timed: false for files, where nobody asks how fast it is.
+  async prepareLite(w,h,timed=true) {
     const net=this.net=new FrameRefineLite(this.device,this.liteModel,w,h);
     net.key=w+'x'+h;
     this.liteNote='Preparing Transformer Lite…';
     try{
       const {liteCarry,liteShow}=FrameRefineShaders;
       await Promise.all([net.prepare(),...Object.entries({liteCarry,liteShow}).map(async([name,code])=>{this.pipelines[name]??=await this.compile(code,name);})]);
-      net.times=await net.measure();
-      net.ms=this.known[net.key]=net.times.reduce((a,b)=>a+b);
+      net.times=timed?await net.measure():net.steps.map(()=>.4);
+      net.ms=net.times.reduce((a,b)=>a+b);
+      if(timed)this.known[net.key]=net.ms;
       net.output={id:this.ids=(this.ids||0)+1,view:net.result.createView()};
       if(this.net===net)this.liteNote='';
       return net;
