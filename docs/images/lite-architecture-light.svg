@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 560" width="1000" height="560" role="img" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif"><title>Transformer Lite architecture</title><desc>A frame and the last result go through layers with 32 channels at half size, seven gated blocks with 64 channels at quarter size, and back up to twice the brightness resolution.</desc><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8c959f"/></marker></defs>
+<rect x="20" y="30" width="150" height="76" rx="10" fill="#eaeef2" stroke="#afb8c1" stroke-width="1.5"/>
+<text x="95.0" y="64.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>Video frame</text>
+<text x="95.0" y="85.0" font-size="14" fill="#57606a" text-anchor="middle">brightness + color</text>
+<rect x="20" y="126" width="150" height="76" rx="10" fill="#eaeef2" stroke="#afb8c1" stroke-width="1.5"/>
+<text x="95.0" y="160.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>Last result</text>
+<text x="95.0" y="181.0" font-size="14" fill="#57606a" text-anchor="middle">moved along motion</text>
+<rect x="210" y="64" width="130" height="104" rx="10" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.5"/>
+<text x="275.0" y="102.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>Pack 2 × 2</text>
+<text x="275.0" y="123.0" font-size="14" fill="#57606a" text-anchor="middle">24 → 32 channels</text>
+<text x="275.0" y="144.0" font-size="14" fill="#57606a" text-anchor="middle">3 × 3 layer</text>
+<path d="M170 68H190V100H206" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<path d="M170 164H190V132H206" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<rect x="376" y="64" width="130" height="104" rx="10" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.5"/>
+<text x="441.0" y="102.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>3 × detail</text>
+<text x="441.0" y="123.0" font-size="14" fill="#57606a" text-anchor="middle">3 × 3 layers</text>
+<text x="441.0" y="144.0" font-size="14" fill="#57606a" text-anchor="middle">32 channels</text>
+<path d="M340 116H372" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<rect x="630" y="64" width="130" height="104" rx="10" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.5"/>
+<text x="695.0" y="102.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>3 × detail</text>
+<text x="695.0" y="123.0" font-size="14" fill="#57606a" text-anchor="middle">3 × 3 layers</text>
+<text x="695.0" y="144.0" font-size="14" fill="#57606a" text-anchor="middle">32 channels</text>
+<path d="M506 116H626" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<text x="566" y="106" font-size="14" fill="#57606a" text-anchor="middle">skip</text>
+<rect x="796" y="64" width="184" height="104" rx="10" fill="#dafbe1" stroke="#4ac26b" stroke-width="1.5"/>
+<text x="888.0" y="102.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>Unpack 4 × 4</text>
+<text x="888.0" y="123.0" font-size="14" fill="#57606a" text-anchor="middle">+ enlarged input</text>
+<text x="888.0" y="144.0" font-size="14" fill="#57606a" text-anchor="middle">= brightness at 2×</text>
+<path d="M760 116H792" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<path d="M275 64V34H695V60" fill="none" stroke="#8c959f" stroke-width="2" stroke-dasharray='6 5' marker-end='url(#a)'/>
+<text x="485" y="26" font-size="14" fill="#57606a" text-anchor="middle">first features are added again</text>
+<rect x="376" y="226" width="130" height="64" rx="10" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.5"/>
+<text x="441.0" y="254.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>Down 2 × 2</text>
+<text x="441.0" y="275.0" font-size="14" fill="#57606a" text-anchor="middle">64 channels</text>
+<path d="M441 168V222" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<rect x="630" y="226" width="130" height="64" rx="10" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.5"/>
+<text x="695.0" y="254.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>Up 2 × 2</text>
+<text x="695.0" y="275.0" font-size="14" fill="#57606a" text-anchor="middle">32 channels</text>
+<path d="M695 226V172" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<rect x="376" y="328" width="384" height="64" rx="10" fill="#fbefff" stroke="#c297ff" stroke-width="1.5"/>
+<text x="568.0" y="356.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>7 × gated block</text>
+<text x="568.0" y="377.0" font-size="14" fill="#57606a" text-anchor="middle">64 channels, a quarter of the frame in each direction</text>
+<path d="M441 290V324" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<path d="M695 328V294" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<rect x="20" y="424" width="960" height="116" rx="14" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="40" y="452" font-size="16" fill="#1f2328" text-anchor="start" font-weight='600'>Inside a gated block</text>
+<rect x="40" y="466" width="110" height="58" rx="10" fill="#eaeef2" stroke="#afb8c1" stroke-width="1.5"/>
+<text x="95.0" y="491.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>Norm</text>
+<text x="95.0" y="512.0" font-size="14" fill="#57606a" text-anchor="middle">each place</text>
+<path d="M150 495H172" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<rect x="176" y="466" width="160" height="58" rx="10" fill="#fbefff" stroke="#c297ff" stroke-width="1.5"/>
+<text x="256.0" y="491.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>Widen</text>
+<text x="256.0" y="512.0" font-size="14" fill="#57606a" text-anchor="middle">1 × 1, 64 → 128</text>
+<path d="M336 495H358" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<rect x="362" y="466" width="160" height="58" rx="10" fill="#fbefff" stroke="#c297ff" stroke-width="1.5"/>
+<text x="442.0" y="491.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>Look around</text>
+<text x="442.0" y="512.0" font-size="14" fill="#57606a" text-anchor="middle">3 × 3 per channel</text>
+<path d="M522 495H544" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<rect x="548" y="466" width="190" height="58" rx="10" fill="#fbefff" stroke="#c297ff" stroke-width="1.5"/>
+<text x="643.0" y="491.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>Gate</text>
+<text x="643.0" y="512.0" font-size="14" fill="#57606a" text-anchor="middle">half × ReLU(other half)</text>
+<path d="M738 495H760" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<rect x="764" y="466" width="120" height="58" rx="10" fill="#fbefff" stroke="#c297ff" stroke-width="1.5"/>
+<text x="824.0" y="491.0" font-size="17" fill="#1f2328" text-anchor="middle" font-weight='600'>Leave</text>
+<text x="824.0" y="512.0" font-size="14" fill="#57606a" text-anchor="middle">1 × 1, 64</text>
+<path d="M884 495H906" fill="none" stroke="#8c959f" stroke-width="2" marker-end='url(#a)'/>
+<text x="914" y="501" font-size="14" fill="#57606a" text-anchor="start">+ input</text>
+<text x="20" y="328" font-size="14" fill="#57606a" text-anchor="start">Half-size places: 2 × 2 pixels</text>
+<text x="20" y="350" font-size="14" fill="#57606a" text-anchor="start">180,400 weights · 16-bit</text>
+<text x="980" y="350" font-size="14" fill="#57606a" text-anchor="end">The app adds the color.</text></svg>
