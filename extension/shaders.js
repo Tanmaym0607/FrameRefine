@@ -375,7 +375,7 @@ globalThis.FrameRefineShaders = (() => {
   const reconstruct = compute(['base','prediction','highPass','cross','wide','shape','wideY'], `
     let n = vec2f(textureDimensions(base));
     let d = 1./n;
-    let c = sampleAt(base,uv);
+    var c = sampleAt(base,uv);
     let around = sampleAt(cross,uv);
     let left = around.x;
     let right = around.y;
@@ -386,6 +386,18 @@ globalThis.FrameRefineShaders = (() => {
     let contrast = high-low;
     let fine = u.detail>.5 && u.strength>.5;
     var y = c.x;
+    if(u.aggressive<.5 && !fine){
+      // Efficient and Balanced: a sharp cubic instead of blending two pixels.
+      // It takes four more reads.
+      let at=uv*n-.5;let o=floor(at);let f=at-o;
+      let w0=f*(-.5+f*(1.-.5*f));let w3=f*f*(-.5+.5*f);
+      let w1=1.+f*f*(-2.5+1.5*f);let w2=f*(.5+f*(2.-1.5*f));
+      let w=w1+w2;let mid=(o+.5+w2/w)*d;let a=(o-.5)*d;let b=(o+2.5)*d;
+      let sum=sampleAt(base,mid)*w.x*w.y+sampleAt(base,vec2f(a.x,mid.y))*w0.x*w.y+sampleAt(base,vec2f(b.x,mid.y))*w3.x*w.y
+        +sampleAt(base,vec2f(mid.x,a.y))*w.x*w0.y+sampleAt(base,vec2f(mid.x,b.y))*w.x*w3.y;
+      let all=w.x*w.y+(w0.x+w3.x)*w.y+w.x*(w0.y+w3.y);
+      c=sum/all;y=c.x;
+    }
     if(u.neural>0.0) {
       var predictionY:f32;
       if(all(dim==2*textureDimensions(base))) {
