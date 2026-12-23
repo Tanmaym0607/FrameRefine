@@ -142,6 +142,22 @@
     if(s.output && !s.canvas.hasAttribute('data-fr-ready'))s.canvas.setAttribute('data-fr-ready','');
   }
 
+  const away='-100000px';
+  // Try the video output again later, and less often when it keeps failing.
+  function streamFail(v){
+    const tries=(streamFailed.get(v)?.tries||0)+1;
+    streamFailed.set(v,{tries,until:Date.now()+Math.min(300000,5000*2**tries)});
+  }
+  const streamWaits=v=>Date.now()<(streamFailed.get(v)?.until||0);
+  // Only a video element gets RTX Video HDR, never a canvas. Without the video
+  // output the picture of the browser stays, unless this is not an RTX card.
+  let vendor='';
+  const holdHDR=v=>preferHDR && hdrAvailable() && vendor==='nvidia' && streamWaits(v);
+  function keepHDR(v){
+    preserve(v,'RTX Video HDR','This video cannot be upscaled and keep RTX Video HDR, so it plays without FrameRefine. '+
+      'Turn off RTX Video HDR compatibility to upscale it in SDR.');
+  }
+
   // A rounded overflow clip makes Chromium composite YouTube's video as
   // an ordinary page texture. Remove that clip only for matching video
   // wrappers during SDR video output. Never rewrite the site's inline CSS.
@@ -164,6 +180,14 @@
     const sheet=new CSSStyleSheet();
     sheet.replaceSync(`
       :is(ytd-player,[data-framerefine-square]):has([data-framerefine="video"]){border-radius:0!important}
+      /* Covering the original is not enough. Chromium still draws it when the
+         site scales it, as x.com does, and with two videos in a frame it gives
+         none of them to the video processor, where RTX Video HDR runs. Moving
+         the picture out of its own box keeps the frames, the clicks and the
+         background of the player. */
+      video:has(+ [data-framerefine="video"][data-fr-ready][data-fr-whole]) {
+        object-position:${away} 0!important;transition:none!important
+      }
       /* Two overlapping video candidates can force an ordinary composited
          texture. Keep the decoder live and relinquish only its presentation
          once the processed plane is visible. Reversible on seek or stop. */
@@ -207,7 +231,7 @@
     };
     function fallback(){
       if(session!==s)return;
-      streamFailed.set(s.video,Date.now()+10000);
+      streamFail(s.video);
       stop();
       begin();
     }
@@ -401,7 +425,8 @@
       if(!Number.isFinite(offset) || offset<-1 || offset>room+1)throw Error('Custom video layout');
       return offset;
     };
-    const [px,py='50%']=css.objectPosition.split(' ');
+    if(!css.objectPosition.startsWith(away))s.objectPosition=css.objectPosition;
+    const [px,py='50%']=(s.objectPosition||'50% 50%').split(' ');
     const offsetX=place(px,rect.width-width),offsetY=place(py,rect.height-height);
     const parent=full?null:c.offsetParent;
     const box=parent?.getBoundingClientRect();
@@ -434,6 +459,9 @@
       c.style.visibility=visibility;
       s.style=style;
     }
+    // The site's own captions and controls show through a gap in the output,
+    // and there the original picture has to stay.
+    if(s.output)c.toggleAttribute('data-fr-whole',clip==='0px');
     s.cropX=cropX;s.cropY=cropY;
     return s.ow>0 && s.oh>0;
   }
@@ -455,13 +483,13 @@
 
   // Keep HDR metadata, tone mapping and HDR/SDR display adaptation in the
   // browser. Do not leave a canvas, captured stream or FG badge on top.
-  function preserve(video,path){
+  function preserve(video,path,reason=path+' · Browser playback. FrameRefine effects paused.'){
     const changed=session || stats?.path!==path;
     if(session)stop();
     stats={state:'Original',path,client,hdr:path==='Native HDR',playing:!video.paused && !video.seeking,
       fullscreen:!!document.fullscreenElement?.contains(video),focused:document.hasFocus(),
       source:video.videoWidth+' × '+video.videoHeight,
-      reason:path+' · Browser playback. FrameRefine effects paused.'};
+      reason};
     if(changed)report();
   }
 
@@ -504,9 +532,8 @@
 
   async function begin(){
     if(!selected || !active)return;
-    if(session && streamFailed.has(selected) && Date.now()>=streamFailed.get(selected)){
-      streamFailed.delete(selected);stop();
-    }
+    // The drawing without the video output only stands in for it.
+    if(session?.standIn && !streamWaits(selected))stop();
     if(session?.frozen && !selected.paused)session.resume();
     if(session){if(selected.paused)still(session);return;}
     if(failedSource===selected.currentSrc && Date.now()<failedUntil)return;
@@ -515,6 +542,7 @@
     try{
       const path=originalPath(v);
       if(path){preserve(v,path);return;}
+      if(holdHDR(v)){keepHDR(v);return;}
     }catch(err){
       if(err.name==='InvalidStateError')return;
       fail(session,err.name==='SecurityError'?'Video access restricted':err.message);
@@ -563,15 +591,20 @@
         return;
       }
       s.engine=engine;
+      vendor=engine.adapter;
       engine.setResidual(residual);
-      if(preferHDR && hdrAvailable() && !streamFailed.has(v)){
+      s.standIn=preferHDR && hdrAvailable();
+      if(s.standIn && !streamWaits(v)){
+        s.standIn=false;
         try{
           s.videoSurface=true;
           if(!position(s)){stop();return;}
           s.style=null;
           videoOutput(s);
         }catch{
-          streamFailed.set(v,Date.now()+10000);s.disposeOutput?.();s.output=null;s.videoSurface=false;s.canvas=engine.canvas;
+          streamFail(v);s.disposeOutput?.();s.disposeOutput=s.output=null;s.videoSurface=false;s.canvas=engine.canvas;
+          s.standIn=true;
+          if(holdHDR(v)){keepHDR(v);return;}
         }
       }
       s.indicator=new FrameRefineIndicator(s.canvas,value=>{
@@ -659,12 +692,12 @@
           s.count++;
           const duration=now-s.lastStats;
           if(s.output && now-(s.lastPresentation||s.outputStarted)>900 && s.count>=4){
-            streamFailed.set(v,Date.now()+10000);stop();begin();return;
+            streamFail(v);stop();begin();return;
           }
           if(duration<1000)return;
           const count=s.output?(s.presented||0):(engine.submitted||0);
           if(s.output && (s.output.videoWidth!==s.plane[0] || s.output.videoHeight!==s.plane[1])){
-            if((s.wrongSize=(s.wrongSize||0)+1)>=3){streamFailed.set(v,Date.now()+10000);stop();begin();return;}
+            if((s.wrongSize=(s.wrongSize||0)+1)>=3){streamFail(v);stop();begin();return;}
           }else s.wrongSize=0;
           const actual=Math.max(0,Math.round((count-(s.lastSubmitted||0))*1000/duration));
           s.lastSubmitted=count;
@@ -676,7 +709,7 @@
           s.confirmed=rate>1.02 && added>=2;
           s.rates=actual>0?{fps:inputFps,rendered:actual,generating:s.confirmed}:null;
           if(s.output && s.count>2 && !actual){
-            if((s.stalled=(s.stalled||0)+1)>=2){streamFailed.set(v,Date.now()+10000);stop();begin();return;}
+            if((s.stalled=(s.stalled||0)+1)>=2){streamFail(v);stop();begin();return;}
           }else s.stalled=0;
           stats={...presentation(s),state:'Active',source:v.videoWidth+' × '+v.videoHeight,output:s.ow+' × '+s.oh,
             fps:inputFps,rendered:actual,generated:s.confirmed?added:0,ms:Math.round((s.ms||0)*10)/10,
@@ -685,6 +718,7 @@
             timing:'real '+((s.count-(s.skipped||0))*1000/duration).toFixed(1)+'/s, not seen by the page '+(s.unseen||0)+', skipped '+(s.skipped||0)+
               ', render '+(s.ms||0).toFixed(1)+' ms, views '+engine.views+', saving '+(engine.relief||0)};
           s.unseen=s.skipped=0;
+          if(s.output && now-s.outputStarted>30000)streamFailed.delete(v);
           report();
           // Only explicit Adaptive mode is allowed to switch reconstruction
           // presets. FG independently skips expired presentation slots.

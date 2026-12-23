@@ -143,6 +143,18 @@
   };
   // Laptops with two graphics chips can run the browser on the slower one.
   const chip=name=>({nvidia:'NVIDIA graphics',amd:'AMD graphics',intel:'Intel graphics',qualcomm:'Qualcomm graphics'})[String(name||'').split(' · ').pop().toLowerCase()]||'';
+  // Whether the video is enlarged. A player in a page is often smaller than its
+  // video, and then there is nothing to enlarge.
+  const numbers=text=>(String(text||'').match(/\d+/g)||[]).map(Number);
+  function picture(m){
+    const [w,h]=numbers(m.source),[ow,oh]=numbers(m.output),[pw]=numbers(m.viewport);
+    if(!w || !ow)return '';
+    if(m.mode==='FG')return m.source+', scaling is off';
+    if(ow>w*1.01 || oh>h*1.01)return 'Upscaled '+m.source+' → '+m.output+(pw && pw<ow*.98?', shown at '+m.viewport:'');
+    return 'Not upscaled, only sharpened: the video has '+m.source+(pw && pw<w*.99?' and the player '+m.viewport:', as many as the player');
+  }
+  const route=m=>({'SDR video output':'Extension, video output for RTX Video HDR',
+    'Screen capture':'Screen capture'+(m.hdr?' in HDR':'')})[m.path]||m.path||m.mode;
   function render(data){
     state=data;
     const s=data?.settings,m=data?.stats;
@@ -192,7 +204,8 @@
     $('status').classList.toggle('on',!!active);
     $('status').textContent=s.suspended?'Paused':!data.enabled?'Inactive':m?.state||'Ready';
     $('info').textContent=data.error|| (s.suspended?'Press Shift + Alt + S in the player to resume.':s.power==='off'?'Power policy disabled':s.power==='ac'&&!data.online?'Waiting for AC power':!on?'Both effects off':
-      m?.state==='Active'?[m.source+' → '+m.output,m.fps+' → '+m.rendered+' FPS',m.path||m.mode,chip(m.adapter)].filter(Boolean).join('   ·   '):
+      m?.state==='Active'?[picture(m),m.fps+' → '+m.rendered+' FPS',route(m),chip(m.adapter)].filter(Boolean).join('   ·   '):
+      m?.state==='Paused' && picture(m)?[m.reason,picture(m)].filter(Boolean).join(' · '):
       m?.reason||(desktop&&data.connections?'Browser connected. Bring a playing video into view.':'Waiting for visible video'));
     if(active && s.compare && s.upscale && s.split>=85)$('info').textContent='Split preview shows the original on '+s.split+'% of the picture. Turn it off to see the upscaling.';
     if(scale?.count){
