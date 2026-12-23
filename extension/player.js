@@ -284,7 +284,7 @@
           fps,rendered,ms:Math.round(measured*10)/10,
           timing:'real '+(count/seconds).toFixed(1)+'/s, lost before upload '+missing+', skipped '+dropped+
             ', upload '+uploading.toFixed(1)+' ms, render '+measured.toFixed(1)+' ms, '+(player.packed?'10-bit':hdr?'16-bit':'8-bit')+
-            ', page refreshes '+(refreshes/seconds).toFixed(0)+'/s, generated '+(((engine.extra||0)-(counted||0))/seconds).toFixed(1)+'/s, views '+engine.views+', saving '+(engine.relief||0),
+            ', page refreshes '+(refreshes/seconds).toFixed(0)+'/s, generated '+(((engine.extra||0)-(counted||0))/seconds).toFixed(1)+'/s, views '+engine.views+', saving '+(engine.relief||0)+(engine.net?.ms?', Lite test '+engine.net.ms.toFixed(1)+' ms in '+(engine.net.pieces?.length||0)+' pieces':''),
           hdr,interpolating:rates.generating,
           model:engine.modelName,note:note||engine.liteNote||''}});
         count=missing=dropped=refreshes=0;counted=engine.extra||0;
