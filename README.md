@@ -155,6 +155,8 @@ Press **Shift+Alt+S** to suspend or restore the selected pair of effects. Use **
 
 Frame generation has two types. **Adaptive frame gen** adds as many frames as it takes to reach a target FPS, or the display refresh rate with Auto. **Fixed** multiplies the frame rate of the video by 2× to 6×. Show FPS puts input / output FPS at the upper left. Scaling and Frame generation each have their own Show indicator switch for the badge at the upper right.
 
+**Save compute at native resolution** leaves a video as it is when it already has at least as many pixels as the player. It is not cleaned up or sharpened, so the graphics card can rest, and frame generation still works. It is off by default. Without the extension the size of a video is often unknown. Such a video is still cleaned up.
+
 Turn on Split preview and drag the divider on browser video, with or without the extension, or use the Original side slider. The desktop Image & video tab saves pictures as PNG and videos as MP4.
 
 ### Settings and updates

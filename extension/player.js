@@ -155,6 +155,8 @@
     // The file is read when a setting first asks for Lite.
     let asked=false,note='';
     const wish=settings=>FrameRefineEngine.liteWish(settings);
+    // Only native HDR tells the size of its video here.
+    const economy=settings=>nativeWidth && FrameRefineEngine.spared(settings,nativeWidth,nativeHeight,width,height)?{...settings,upscale:false}:settings;
     function choose(settings){
       if(asked || !wish(settings))return;
       asked=true;
@@ -212,9 +214,10 @@
         // Paused video has no next frame to pick this up.
         if(!event.data.timestamp)engine.setSplit(split);
       }
-      if(event.data.still){current={...event.data.settings,split};choose(current);return;}
+      if(event.data.still){current=economy({...event.data.settings,split});choose(current);return;}
       if(!event.data.timestamp)return;
-      const {timestamp,settings,half,factor=1,packed=false,lost=0}=event.data;
+      const settings=event.data.settings=economy(event.data.settings);
+      const {timestamp,half,factor=1,packed=false,lost=0}=event.data;
       if(split!==undefined)settings.split=split;
       choose(settings);
       fixed=settings.mode!=='adaptive';

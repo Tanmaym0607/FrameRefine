@@ -17,7 +17,9 @@ record Options(string Mode="balanced", string Preset="detail", string Power="ac"
     bool Indicator=true, bool Players=true, int DynamicFps=0, bool Upscale=true, int LastFrames=0,
     string FgEngine="builtin", int FlowScale=100, bool OriginalSdr=false, bool DrawFps=false,
     bool LsHdr=true,int CaptureApi=1,int Latency=3,bool Suspended=false,int Split=50,bool NativeHdr=true,
-    bool ShowFps=true,bool FgIndicator=true,bool AutoUpdate=true,string Architecture="cnn")
+    bool ShowFps=true,bool FgIndicator=true,bool AutoUpdate=true,string Architecture="cnn",
+    // Leaves videos alone that already have the pixels of their player.
+    bool SaveNative=false)
 {
     public bool Valid => Split is >=1 and <=99 && Mode is "efficient" or "balanced" or "max" or "aggressive" or "adaptive" or "experimental" &&
         FgEngine is "builtin" or "lsfg" && FlowScale is >=25 and <=100 && CaptureApi is 0 or 1 && Latency is >=1 and <=3 &&
@@ -208,6 +210,8 @@ sealed class Coordinator
            || sw is <64 or >16384 || sh is <64 or >16384)return null;
         var rect=target.Video;
         double zoom=Math.Min((double)rect.Width/sw,(double)rect.Height/sh);
+        // Nothing to enlarge and no frames to add: no capture at all.
+        if(Settings.SaveNative && Settings.Frames==1 && zoom<=1.01)return null;
         int w=(int)Math.Round(sw*zoom), h=(int)Math.Round(sh*zoom);
         if(w<100 || h<64)return null;
         return target with{Name="Native HDR",NativeVideo=true, InputWidth=Math.Min(sw,w),InputHeight=Math.Min(sh,h),
@@ -276,6 +280,7 @@ sealed class Coordinator
             "frames"=>s with { Frames=value.GetInt32() },
             "fgEngine"=>s with { FgEngine=value.GetString()! },
             "nativeHdr"=>s with { NativeHdr=value.GetBoolean() },
+            "saveNative"=>s with { SaveNative=value.GetBoolean() },
             "flowScale"=>s with { FlowScale=value.GetInt32() },
             "players"=>s with { Players=value.GetBoolean() },
             "captureApi"=>s with { CaptureApi=value.GetInt32() },

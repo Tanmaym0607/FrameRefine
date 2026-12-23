@@ -91,4 +91,5 @@ body:has(#studio:not([hidden])){max-width:none}
 .popup h2{font-size:17px}.popup .stack{gap:0}
 .popup #video[data-tab=generation] .quality,.popup #video[data-tab=quality] .generation{display:none}
 .popup .row>.control{width:56%}
+.row>.control:has(>input[type=checkbox]){width:auto}
 @media(max-width:740px){.grid{grid-template-columns:1fr}body:not(.popup){padding:4px 16px}nav kbd{display:none}}

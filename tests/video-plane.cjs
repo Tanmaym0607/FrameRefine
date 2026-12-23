@@ -131,6 +131,33 @@ const cases={
     assert.equal(await tab.evaluate(()=>document.querySelectorAll('[data-framerefine]').length),0);
     await tab.context().close();
   },
+  async 'save compute leaves a video at native resolution alone'(){
+    const on={saveNative:true},state=(tab,more={},settingsNow)=>tab.evaluate(([m,s])=>push({active:true,hdrPriority:m.hdrPriority??false,
+      display:{width:2560,height:1600,hdr:false},settings:s}),[more,{...settings,...settingsNow}]);
+    const pictures=tab=>tab.evaluate(()=>document.querySelectorAll('[data-framerefine]').length);
+    // The player shows about 778 x 972 pixels.
+    const tab=await open({source:[1080,1350],hdrPriority:false,settings:on});
+    let stats=await last(tab);
+    assert.equal(stats.state,'Original');assert.equal(stats.path,'Native resolution');assert.equal(await pictures(tab),0);
+    await state(tab,{},{});await tab.waitForTimeout(2300);
+    stats=await last(tab);
+    assert.equal(stats.state,'Active','off: cleaned up as before');assert.notEqual(stats.mode,'FG');
+    await state(tab,{},on);await tab.waitForTimeout(900);
+    assert.equal((await last(tab)).state,'Original','while it plays');assert.equal(await pictures(tab),0);
+    await state(tab,{},{...on,frames:2});await tab.waitForTimeout(2300);
+    stats=await last(tab);
+    assert.equal(stats.state,'Active');assert.equal(stats.mode,'FG','frame generation goes on alone');
+    // A larger player than the video: upscaling comes back on its own.
+    await state(tab,{},on);await tab.waitForTimeout(700);
+    await tab.evaluate(()=>{document.querySelector('.card').style.cssText='width:800px;margin:0';document.querySelector('.fill').style.height='1000px';});
+    await tab.waitForTimeout(2500);
+    stats=await last(tab);
+    assert.equal(stats.state,'Active','a larger player');assert.notEqual(stats.mode,'FG');
+    await tab.context().close();
+    const small=await open({hdrPriority:false,settings:on});
+    assert.equal((await last(small)).state,'Active','a video smaller than its player');
+    await small.context().close();
+  },
   async 'other cards, SDR displays and compatibility off still upscale'(){
     for(const [o,path] of [[{noStream:true,adapter:'amd'},'Video path unavailable'],[{hdr:false},'Windows HDR off'],[{hdrPriority:false},'SDR']]){
       const tab=await open(o);

@@ -10,7 +10,7 @@
     <SelfContained>true</SelfContained>
     <ApplicationIcon>../extension/icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.18.9</Version>
+    <Version>1.19.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3650.58" />

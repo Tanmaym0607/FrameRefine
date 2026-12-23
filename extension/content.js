@@ -255,7 +255,7 @@
     const link=port=chrome.runtime.connect({name:'video'});
     link.onMessage.addListener(message=>{
       if(port!==link)return;
-      if(session && message.settings && settings && (settings.upscale!==message.settings.upscale || settings.frames!==message.settings.frames ||
+      if(session && message.settings && settings && (settings.upscale!==message.settings.upscale || settings.saveNative!==message.settings.saveNative || settings.frames!==message.settings.frames ||
          settings.dynamicFps!==message.settings.dynamicFps || settings.flowScale!==message.settings.flowScale ||
          settings.mode!==message.settings.mode || settings.preset!==message.settings.preset)){
         if(settings.mode!==message.settings.mode){
@@ -365,21 +365,8 @@
     }
   }
 
-  function position(s) {
-    const {video:v,canvas:c}=s;
-    const rect=v.getBoundingClientRect();
-    const css=getComputedStyle(v);
-    if(!rect.width || !rect.height || !v.videoWidth || !v.videoHeight || rect.right<=0 || rect.bottom<=0 ||
-       rect.left>=innerWidth || rect.top>=innerHeight || !intersections.get(v)?.isIntersecting ||
-       !v.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
-    const full=document.fullscreenElement===v;
-    if(full && c.isConnected && !c.matches(':popover-open')){
-      c.popover='manual';
-      c.showPopover();
-    } else if(!full && c.hasAttribute('popover')){
-      if(c.matches(':popover-open'))c.hidePopover();
-      c.removeAttribute('popover');
-    }
+  // The size of the whole picture on the display, in its pixels.
+  function shown(v,rect=v.getBoundingClientRect(),css=getComputedStyle(v)){
     const fit=css.objectFit;
     // Some players promote the source with translateZ(1px). Its screen
     // rectangle is still valid. Reject perspective, rotation and skew.
@@ -400,20 +387,45 @@
     // blurring fine detail as it gets filtered again by the compositor.
     const ratio=devicePixelRatio;
     const native=Math.abs(scale*ratio-1)*Math.max(v.videoWidth,v.videoHeight)<=2.5;
-    s.pw=native?v.videoWidth:Math.round(v.videoWidth*scale*ratio);
-    s.ph=native?v.videoHeight:Math.round(v.videoHeight*scale*ratio);
-    if(!s.pw || !s.ph)return false;
+    let pw=native?v.videoWidth:Math.round(v.videoWidth*scale*ratio);
+    let ph=native?v.videoHeight:Math.round(v.videoHeight*scale*ratio);
     if(display && document.fullscreenElement?.contains(v)){
       // The fractional Windows DPI round trip can add a physical pixel.
       const fit=Math.min(display.width/v.videoWidth,display.height/v.videoHeight);
-      if(Math.abs(s.pw-v.videoWidth*fit)<=2 && Math.abs(s.ph-v.videoHeight*fit)<=2){
-        s.pw=Math.round(v.videoWidth*fit);s.ph=Math.round(v.videoHeight*fit);
+      if(Math.abs(pw-v.videoWidth*fit)<=2 && Math.abs(ph-v.videoHeight*fit)<=2){
+        pw=Math.round(v.videoWidth*fit);ph=Math.round(v.videoHeight*fit);
       }
     }
+    return [pw,ph];
+  }
+  // Nothing to do for this video: "Save compute" spares it and no frames are
+  // generated. Then the browser plays it alone, without a copy on the GPU.
+  const untouched=v=>settings.saveNative && settings.frames===1 && FrameRefineEngine.spared(settings,v.videoWidth,v.videoHeight,...shown(v));
+  const leave=v=>preserve(v,'Native resolution','This video already has as many pixels as the player. Save compute leaves it as it is.');
+
+  function position(s) {
+    const {video:v,canvas:c}=s;
+    const rect=v.getBoundingClientRect();
+    const css=getComputedStyle(v);
+    if(!rect.width || !rect.height || !v.videoWidth || !v.videoHeight || rect.right<=0 || rect.bottom<=0 ||
+       rect.left>=innerWidth || rect.top>=innerHeight || !intersections.get(v)?.isIntersecting ||
+       !v.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
+    const full=document.fullscreenElement===v;
+    if(full && c.isConnected && !c.matches(':popover-open')){
+      c.popover='manual';
+      c.showPopover();
+    } else if(!full && c.hasAttribute('popover')){
+      if(c.matches(':popover-open'))c.hidePopover();
+      c.removeAttribute('popover');
+    }
+    [s.pw,s.ph]=shown(v,rect,css);
+    if(!s.pw || !s.ph)return false;
+    const ratio=devicePixelRatio;
+    s.view=FrameRefineEngine.spared(settings,v.videoWidth,v.videoHeight,s.pw,s.ph)?{...settings,upscale:false}:settings;
     [s.ow,s.oh]=FrameRefineEngine.renderSize(v.videoWidth,v.videoHeight,s.pw,s.ph,
       display?.width||Math.round(screen.width*ratio),display?.height||Math.round(screen.height*ratio),
-      settings.upscale!==false,s.videoSurface);
-    s.plane=s.videoSurface?FrameRefineEngine.videoSize(s.ow,s.oh,s.pw,s.ph,settings.upscale!==false):null;
+      s.view.upscale!==false,s.videoSurface);
+    s.plane=s.videoSurface?FrameRefineEngine.videoSize(s.ow,s.oh,s.pw,s.ph,s.view.upscale!==false):null;
     const width=s.pw/ratio, height=s.ph/ratio;
     const snap=coord=>Math.round(coord*ratio)/ratio;
     // Honor object-position while the whole picture fits. A cropped picture
@@ -506,23 +518,25 @@
       if(v.mediaKeys || s.source!==v.currentSrc || !position(s)){stop();return;}
       const original=originalPath(v);
       if(original){preserve(v,original);return;}
+      if(untouched(v)){leave(v);return;}
+      const {view}=s;
       loadLite(engine);
       const level=modeIndex[settings.mode];
-      const key=[v.currentTime,s.ow,s.oh,s.plane,level,settings.preset,settings.upscale,settings.compare,wish(),engine.net?.ms,engine.liteNote,engine.refiner?.hash,engine.networks[level===1?8:16]?.status].join('/');
+      const key=[v.currentTime,s.ow,s.oh,s.plane,level,settings.preset,view.upscale,settings.compare,wish(),engine.net?.ms,engine.liteNote,engine.refiner?.hash,engine.networks[level===1?8:16]?.status].join('/');
       const split=s.indicator?.next??settings.split;
       if(s.stillKey===key){
         if(s.shownSplit!==split){s.shownSplit=split;engine.setSplit(split);}
-        s.indicator.update(settings,level,null,s.cropX,s.cropY,!!engine.lite);
+        s.indicator.update(view,level,null,s.cropX,s.cropY,!!engine.lite);
         return;
       }
       s.stillKey=key;s.shownSplit=split;
       engine.resetHistory();
-      engine.process(v,{upscale:settings.upscale,lite:wish(),ow:s.ow,oh:s.oh,plane:s.plane,level,interval:s.interval,rate:1,compare:settings.compare,split});
+      engine.process(v,{upscale:view.upscale,lite:wish(),ow:s.ow,oh:s.oh,plane:s.plane,level,interval:s.interval,rate:1,compare:settings.compare,split});
       engine.finished().then(()=>{
         if(s.closed || !v.paused || s.stillKey!==key)return;
         if(!s.output)revealSurface(s);
-        s.indicator.update(settings,level,null,s.cropX,s.cropY,!!engine.lite);
-        stats={...presentation(s),state:'Paused',reason:settings.upscale===false?'FG on standby':'Enhanced still · '+engine.modelName,mode:settings.upscale===false?'FG':levels[level],
+        s.indicator.update(view,level,null,s.cropX,s.cropY,!!engine.lite);
+        stats={...presentation(s),state:'Paused',reason:view.upscale===false?'FG on standby':'Enhanced still · '+engine.modelName,mode:view.upscale===false?'FG':levels[level],
           model:engine.modelName+(s.output?' · Video output':''),adapter:engine.adapter,source:v.videoWidth+' × '+v.videoHeight,
           output:s.ow+' × '+s.oh,rendered:0,interpolating:false,note:engine.liteNote||''};
         report();
@@ -542,6 +556,7 @@
     try{
       const path=originalPath(v);
       if(path){preserve(v,path);return;}
+      if(untouched(v)){leave(v);return;}
       if(holdHDR(v)){keepHDR(v);return;}
     }catch(err){
       if(err.name==='InvalidStateError')return;
@@ -651,6 +666,8 @@
           const original=originalPath(v);
           if(original){preserve(v,original);return;}
           if(!position(s)){stop();return;}
+          if(untouched(v)){leave(v);return;}
+          const {view}=s;
           const distance=m.presentedFrames-(s.lastNumber??m.presentedFrames);
           const elapsed=(m.mediaTime-s.mediaTime)*1000/v.playbackRate;
           const delta=elapsed/distance;
@@ -674,7 +691,7 @@
             s.miss++;s.skipped=(s.skipped||0)+1;engine.pressure?.(2);
           } else {
             const start=performance.now(),generation=s.generation;
-            engine.process(v,{upscale:settings.upscale,lite:wish(),ow:s.ow,oh:s.oh,plane:s.plane,level,effort:s.effort,interval:pace,fastSource:now<s.fastUntil,rate,dynamic:settings.frames===0,
+            engine.process(v,{upscale:view.upscale,lite:wish(),ow:s.ow,oh:s.oh,plane:s.plane,level,effort:s.effort,interval:pace,fastSource:now<s.fastUntil,rate,dynamic:settings.frames===0,
               compare:settings.compare,split:s.indicator?.next??settings.split});
             if(s.layout!==engine.allocation){
               s.layout=engine.allocation;s.warm=true;s.ms=0;s.overloaded=s.badDecode=0;
@@ -683,7 +700,7 @@
               if(s.closed || generation!==s.generation)return;
               if(v.paused){still(s);return;}
               if(!s.output)revealSurface(s);
-              s.indicator.update(settings,level,s.rates,s.cropX,s.cropY,!!engine.lite);
+              s.indicator.update(view,level,s.rates,s.cropX,s.cropY,!!engine.lite);
               const cost=performance.now()-start;
               s.ms=s.ms?s.ms*.85+cost*.15:cost;
             });
@@ -713,7 +730,7 @@
           }else s.stalled=0;
           stats={...presentation(s),state:'Active',source:v.videoWidth+' × '+v.videoHeight,output:s.ow+' × '+s.oh,
             fps:inputFps,rendered:actual,generated:s.confirmed?added:0,ms:Math.round((s.ms||0)*10)/10,
-            mode:settings.upscale===false?'FG':levels[level],model:engine.modelName+(s.output?' · Video output':''),
+            mode:view.upscale===false?'FG':levels[level],model:engine.modelName+(s.output?' · Video output':''),
             note:engine.liteNote||'',hdr:false,refresh:s.renderHz,adapter:engine.adapter,interpolating:s.confirmed,
             timing:'real '+((s.count-(s.skipped||0))*1000/duration).toFixed(1)+'/s, not seen by the page '+(s.unseen||0)+', skipped '+(s.skipped||0)+
               ', render '+(s.ms||0).toFixed(1)+' ms, views '+engine.views+', saving '+(engine.relief||0)+(engine.gpuMs?', GPU '+engine.gpuMs.toFixed(1)+' ms':'')+(engine.anatomy?' ('+engine.anatomy+')':'')+(engine.net?.ms?', Lite test '+engine.net.ms.toFixed(1)+' ms in '+(engine.net.pieces?.length||0)+' pieces':'')};
@@ -722,7 +739,7 @@
           report();
           // Only explicit Adaptive mode is allowed to switch reconstruction
           // presets. FG independently skips expired presentation slots.
-          if(settings.upscale===false || engine.lite || settings.mode!=='adaptive'){
+          if(view.upscale===false || engine.lite || settings.mode!=='adaptive'){
             s.lastStats=now;s.count=s.miss=0;s.warm=false;
             return;
           }

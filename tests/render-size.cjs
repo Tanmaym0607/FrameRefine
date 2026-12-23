@@ -13,4 +13,13 @@ for(const stream of [true,false]){
 assert.deepEqual(FrameRefineEngine.videoSize(2560,1440,1757,988,true),[1756,988]);
 assert.deepEqual(FrameRefineEngine.videoSize(1920,1080,1757,988,false),[1920,1080]);
 assert.deepEqual(FrameRefineEngine.videoSize(2560,1440,2560,1440,true),[2560,1440]);
+const spared=(...a)=>FrameRefineEngine.spared({upscale:true,saveNative:true},...a);
+assert.equal(spared(2560,1440,2560,1440),true);
+assert.equal(spared(2560,1440,2561,1441),true,'one pixel of rounding');
+assert.equal(spared(3840,2160,2560,1440),true);
+assert.equal(spared(1920,1080,1757,988),true,'a small player');
+assert.equal(spared(1920,1080,2560,1440),false);
+assert.equal(spared(1920,1080,0,0),false);
+assert.equal(FrameRefineEngine.spared({upscale:true},2560,1440,2560,1440),false,'off unless chosen');
+assert.equal(FrameRefineEngine.spared({upscale:false,saveNative:true},2560,1440,2560,1440),false);
 console.log('PASS render size, HDR video plane, high DPI, portrait, native, 4K and FG-only');

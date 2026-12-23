@@ -18,6 +18,13 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     return [size(sw,pw),size(sh,ph)];
   }
 
+  // "Save compute": a video with at least the pixels of its player gains nothing
+  // from upscaling, so it is not cleaned up or sharpened either. Sizes in pixels
+  // of the display. Rounding may add one or two.
+  static spared(settings,sw,sh,pw,ph){
+    return !!settings.saveNative && settings.upscale!==false && sw>0 && sh>0 && pw>0 && ph>0 && pw<=sw*1.01+1 && ph<=sh*1.01+1;
+  }
+
   // Only the final video plane is fitted. All reconstruction, history and
   // motion buffers keep the render size, even in a small browser window.
   static videoSize(ow,oh,pw,ph,upscale){

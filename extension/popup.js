@@ -32,6 +32,7 @@
       max:'16-channel reconstruction. Larger network with crisp edges and fine texture.',
       aggressive:'Combines neural predictions, corrects luminance and synthesizes fine texture using nearby patterns. Detail can be invented, particularly around text.'
     },
+    saveNative:{default:'Leaves a video as it is when it already has as many pixels as the player, or more. No cleanup and no sharpening, so the graphics card can rest. Frame generation still works. Without the extension the size of a video is often unknown, and then it is still cleaned up.'},
     cadence:{
       off:'Play at the original frame rate. Scaling can stay on.',
       adaptive:'Adds as many frames as it takes to reach the target FPS. Auto follows the display refresh rate.',
@@ -61,7 +62,7 @@
     select('multiplier','Multiplier')+row('dynamicFps','Target FPS','<input type="number" placeholder="Auto" id="dynamicFps" min="1" max="1000" step="1"><button id="autoCap">Auto</button>')+
     check('fgIndicator','Show indicator')+'<p class="note" id="generationInfo"></p></article></div>'+
     '<div class="stack quality"><article>'+head('Scaling','toggleUpscale','Ctrl+Shift+X')+
-    pair(['architecture','Architecture'],['mode','Mode'])+check('compare','Split preview')+slider('split','Original side',1,99,1)+check('indicator','Show indicator')+
+    pair(['architecture','Architecture'],['mode','Mode'])+row('saveNative','Save compute at native resolution','<input type="checkbox" id="saveNative">')+check('compare','Split preview')+slider('split','Original side',1,99,1)+check('indicator','Show indicator')+
     '<p id="qualityNote" class="note"></p></article></div></section></main>'+
     '<main id="options" hidden><section class="grid" id="optionCards"><div class="stack">'+
     '<article>'+head('General')+select('power','Power')+check('showFps','Show FPS (input / output)')+
@@ -157,7 +158,7 @@
   function picture(m){
     const [w,h]=numbers(m.source),[ow,oh]=numbers(m.output),[pw]=numbers(m.viewport);
     if(!w || !ow)return '';
-    if(m.mode==='FG')return m.source+', scaling is off';
+    if(m.mode==='FG')return m.source+(state.settings.upscale?', already as sharp as the player':', scaling is off');
     if(ow>w*1.01 || oh>h*1.01)return 'Upscaled '+m.source+' → '+m.output+(pw && pw<ow*.98?', shown at '+m.viewport:'');
     return 'Not upscaled, only sharpened: the video has '+m.source+(pw && pw<w*.99?' and the player '+m.viewport:', as many as the player');
   }
