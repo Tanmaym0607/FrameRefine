@@ -58,10 +58,13 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     try{const data=await read();return data?FrameRefineLite.parse(data):null;}
     catch(e){console.warn('Transformer Lite',e.message);return null;}
   }
-  // Transformer Lite is one version without modes. Adaptive uses it as well, but
-  // holds the frame rate first.
+  // The four choices of the menus. "adaptive" is always the mode of the host:
+  // transformer: Lite, always. cnn: Lite, and the CNN when the PC cannot keep up.
+  // plain: only the CNN, which steps through its modes. Any other mode is a fixed
+  // one of the CNN.
   static liteWish(settings) {
-    return settings.upscale===false || settings.mode!=='adaptive'?null:settings.architecture==='transformer'?'first':'auto';
+    if(settings.upscale===false || settings.mode!=='adaptive' || settings.architecture==='plain')return null;
+    return settings.architecture==='transformer'?'first':'auto';
   }
 
   static async create(canvas, hdr, fault) {

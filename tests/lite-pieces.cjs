@@ -80,6 +80,9 @@ const extension={...both,
       // Less than one frame of the video later than in one go.
       check(split.ms-whole.ms<1000/60,`${way}: ${(split.ms-whole.ms).toFixed(1)} ms later`);
       // Without frame generation every frame of the video is there as well.
+      // Adaptive of the CNN alone, on a card that could run Lite.
+      const only=await run({...base,architecture:'plain',mode:'adaptive',seconds:6,tail:3});
+      check(!isLite(only) && full(only),'Adaptive of the CNN never takes Lite',only);
       const plain=await test('no frame generation',{architecture,target:60});
       check(plain.source>58.5 && plain.screen>58.5 && isLite(plain),way+' without frame generation',plain);
       for(const source of [24,30]){

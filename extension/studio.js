@@ -84,11 +84,11 @@ window.openImageStudio=function(state){
       $('imageNote').textContent=found?.message || 'The Transformer is not trained yet. It appears here on its own once training has made a first version.';
       return;
     }
-    const {hours,gain={},better,data}=found.head,gains=Object.values(gain);
+    const {hours,gain={},better}=found.head,gains=Object.values(gain);
     const mean=gains.reduce((a,b)=>a+b,0)/Math.max(1,gains.length);
     $('imageNote').textContent=[hours!=null?'Trained for '+hours+' hours':'',
       gains.length?(mean>=0?'+':'')+mean.toFixed(2)+' dB against the CNN on pictures it has never seen':'',
-      better?'':'Not better than the CNN yet',data?'Data: '+data:''].filter(Boolean).join(' · ');
+      better?'':'Not better than the CNN yet'].filter(Boolean).join(' · ');
   }
   // Training replaces these files, so look again whenever the tab opens.
   async function find(name){

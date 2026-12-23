@@ -22,7 +22,7 @@ record Options(string Mode="balanced", string Preset="detail", string Power="ac"
     public bool Valid => Split is >=1 and <=99 && Mode is "efficient" or "balanced" or "max" or "aggressive" or "adaptive" or "experimental" &&
         FgEngine is "builtin" or "lsfg" && FlowScale is >=25 and <=100 && CaptureApi is 0 or 1 && Latency is >=1 and <=3 &&
         Preset is "detail" or "stability" && Power is "ac" or "always" or "off" && Frames is >=0 and <=6 &&
-        Architecture is "cnn" or "transformer" && LastFrames is 0 or (>=2 and <=6) && DynamicFps is >=0 and <=1000;
+        Architecture is "cnn" or "plain" or "transformer" && LastFrames is 0 or (>=2 and <=6) && DynamicFps is >=0 and <=1000;
 }
 
 record Metrics(string State, string Reason="", string Source="", string Output="", double Fps=0, double Rendered=0,

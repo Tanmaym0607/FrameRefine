@@ -26,5 +26,6 @@ SOFTWARE.
 
 For Microsoft WebView2 see the WebView2 license and notice files.
 For FSRCNNX see extension/models/NOTICE.txt.
+The Transformer models and the further trained CNN learned from DF2K_BHI by Philip Hofmann (CC BY 4.0, https://huggingface.co/datasets/Phips/DF2K_BHI), from Big Buck Bunny and Sintel (Blender Foundation, CC BY 3.0) and from drawn text.
 For Mediabunny, which reads and writes video files, see extension/mediabunny-LICENSE.txt (MPL-2.0, source: https://github.com/Vanilagy/mediabunny).
 The optional AI engine (ONNX Runtime, MIT license, and NVIDIA TensorRT for RTX) is not part of FrameRefine. The app downloads it from pypi.org when it is used for the first time.

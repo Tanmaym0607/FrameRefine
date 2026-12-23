@@ -8,21 +8,25 @@
   const port=desktop?window.chrome?.webview:chrome.runtime.connect({name:'popup'});
   const post=(type,field,value)=>port?.postMessage({type,field,value});
   const change=(field,value)=>post('change',field,value);
-  let state,dragging,fixed='max',lite=false;
+  let state,dragging,fixed='max',plain=false,shown='',lite=false;
+  // The modes of Transformer Lite. Those of the CNN are in entries.
+  const liteModes={always:'Always on',auto:'Adaptive'};
   const entries={
-    architecture:{adaptive:'Adaptive',lite:'Transformer Lite',cnn:'CNN'},
-    mode:{efficient:'Efficient',balanced:'Balanced',max:'Quality',aggressive:'Aggressive'},
+    architecture:{lite:'Transformer Lite',cnn:'CNN'},
+    mode:{adaptive:'Adaptive',efficient:'Efficient',balanced:'Balanced',max:'Quality',aggressive:'Aggressive'},
     cadence:{off:'Off',adaptive:'Adaptive frame gen',fixed:'Fixed'},
     multiplier:{2:'2×',3:'3×',4:'4×',5:'5×',6:'6×'},
     power:{ac:'Plugged in only',always:'Always allow',off:'Disabled'}
   };
   const descriptions={
     architecture:{
-      adaptive:'Holds your frame rate first. Uses Transformer Lite when your PC can keep up, and a lighter CNN mode when it cannot.',
-      lite:'The small model for live video, taught by your own Transformer. Stays on, also when your PC cannot keep up. Then it gives up generated frames first.',
-      cnn:'The built-in network. You choose the mode, and it stays on it.'
+      lite:'The small model for live video, taught by your own Transformer.',
+      cnn:'The built-in network. Never switches to Transformer Lite.'
     },
     mode:{
+      always:'Transformer Lite stays on, also when your PC cannot keep up. Then it gives up generated frames first.',
+      auto:'Holds your frame rate first. Uses Transformer Lite when your PC can keep up, and the CNN when it cannot.',
+      adaptive:'Holds your frame rate first. Uses the best CNN mode that your PC can keep up with.',
       efficient:'Fast spatial reconstruction with light cleanup. Lowest GPU load.',
       balanced:'An eight-channel neural network restores luminance detail when enlarging a source.',
       max:'16-channel reconstruction. Larger network with crisp edges and fine texture.',
@@ -57,7 +61,7 @@
     select('multiplier','Multiplier')+row('dynamicFps','Target FPS','<input type="number" placeholder="Auto" id="dynamicFps" min="1" max="1000" step="1"><button id="autoCap">Auto</button>')+
     check('fgIndicator','Show indicator')+'<p class="note" id="generationInfo"></p></article></div>'+
     '<div class="stack quality"><article>'+head('Scaling','toggleUpscale','Ctrl+Shift+X')+
-    pair(['architecture','Architecture'],['mode','Model'])+check('compare','Split preview')+slider('split','Original side',1,99,1)+check('indicator','Show indicator')+
+    pair(['architecture','Architecture'],['mode','Mode'])+check('compare','Split preview')+slider('split','Original side',1,99,1)+check('indicator','Show indicator')+
     '<p id="qualityNote" class="note"></p></article></div></section></main>'+
     '<main id="options" hidden><section class="grid" id="optionCards"><div class="stack">'+
     '<article>'+head('General')+select('power','Power')+check('showFps','Show FPS (input / output)')+
@@ -122,9 +126,13 @@
       if(!el.reportValidity())return;
       const v=el.type==='checkbox'?el.checked:el.value;
       if(id==='architecture'){
-        // Adaptive is a mode of the host. Lite steps down through it as well.
-        change('architecture',v==='lite'?'transformer':'cnn');
-        change('mode',v!=='cnn'?'adaptive':fixed);
+        // See liteWish in engine.js for what the host keeps.
+        change('architecture',v==='lite'?'transformer':plain?'plain':'cnn');
+        change('mode',v==='lite' || plain?'adaptive':fixed);
+      }
+      else if(id==='mode'){
+        change('architecture',{always:'transformer',auto:'cnn',adaptive:'plain'}[v]||'cnn');
+        change('mode',['always','auto','adaptive'].includes(v)?'adaptive':v);
       }
       else if(id==='cadence')change('frames',v==='off'?1:v==='adaptive'?0:Math.max(2,state.settings.lastFrames||2));
       else if(id==='multiplier')change('frames',+v);
@@ -170,10 +178,16 @@
     if(!s){$('status').textContent='Disconnected';$('info').textContent='Start the desktop app.';return;}
     const fg=s.frames!==1,on=!!s.upscale||fg;
     // Without the file, show what really runs.
-    const architecture=s.architecture==='transformer' && lite?'lite':s.mode==='adaptive'?'adaptive':'cnn';
-    if(s.mode!=='adaptive')fixed=s.mode==='experimental'?'aggressive':s.mode;
-    show('modeRow',architecture==='cnn');
-    const fields={...s,architecture,mode:fixed,cadence:!fg?'off':s.frames===0?'adaptive':'fixed',
+    const adaptive=s.mode==='adaptive',architecture=adaptive && s.architecture!=='plain' && lite?'lite':'cnn';
+    if(!adaptive)fixed=s.mode==='experimental'?'aggressive':s.mode;
+    // What the CNN goes back to after a time with Lite.
+    if(architecture==='cnn')plain=adaptive;
+    const mode=architecture==='lite'?s.architecture==='transformer'?'always':'auto':adaptive?'adaptive':fixed;
+    if(shown!==architecture){
+      shown=architecture;
+      $('mode').innerHTML=Object.entries(architecture==='lite'?liteModes:entries.mode).map(([v,title])=>'<option value="'+v+'">'+title+'</option>').join('');
+    }
+    const fields={...s,architecture,mode,cadence:!fg?'off':s.frames===0?'adaptive':'fixed',
       multiplier:Math.max(2,s.frames),dynamicFps:s.dynamicFps||'',showFps:s.showFps??s.indicator,fgIndicator:s.fgIndicator??s.indicator,startup:data.startup,hdrPriority:data.hdrPriority};
     for(const [key,value] of Object.entries(fields)){
       const input=$(key);if(!input||dragging===key)continue;
@@ -194,10 +208,10 @@
     show('multiplierRow',s.frames>1);show('dynamicFpsRow',s.frames===0);
     for(const key of Object.keys(descriptions))if($(key+'Row')?.hidden){$(key+'Help').hidden=true;document.querySelector('[data-info="'+key+'"]').setAttribute('aria-expanded',false);}
     $('generationInfo').textContent=!fg?'Original frame rate':m?.interpolating?'Generating intermediate frames':'Built-in motion interpolation';
-    $('qualityNote').textContent=architecture==='cnn'?descriptions.mode[fixed]:descriptions.architecture[architecture];
+    $('qualityNote').textContent=descriptions.mode[mode];
     if(s.upscale && architecture!=='cnn'){
       const playing=m?.state==='Active' && !!m.model;
-      $('qualityNote').textContent=playing && (m.note || m.model.startsWith('Transformer') && 'Transformer Lite is running.') || descriptions.architecture[architecture];
+      $('qualityNote').textContent=playing && (m.note || m.model.startsWith('Transformer') && 'Transformer Lite is running.') || descriptions.mode[mode];
     }
     $('hdrNote').textContent=s.nativeHdr?'HDR videos are upscaled in full screen only.':'HDR videos are left as they are.';
     const active=data.enabled && m?.state==='Active';
