@@ -24,8 +24,8 @@ static unsafe class AiTest
             int shown=-10;
             if(!AiPackage.Installed)Say("Downloading NVIDIA's AI engine, 77 MB, once...");
             AiPackage.Install(p=>{if(p>=shown+10){shown=p;Say("  "+p+"%");}}).GetAwaiter().GetResult();
-            foreach(var file in Directory.GetFiles(folder,"*.onnx")){
-                string name=Path.GetFileNameWithoutExtension(file),part=Path.Combine(folder,name+".json");
+            foreach(var name in new[]{"16bit-512x512","fp8-512x512","16bit-1152x1984","fp8-1152x1984"}){
+                string part=Path.Combine(folder,name+".json");
                 Say("Testing "+name+"...");
                 File.Delete(part);
                 var start=new ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=false,CreateNoWindow=true};
@@ -53,14 +53,16 @@ static unsafe class AiTest
         Result result;
         try{
             var clock=Stopwatch.StartNew();
-            using var engine=new AiEngine(Path.Combine(AiPackage.Folder,"onnxruntime.dll"),Path.Combine(folder,name+".onnx"),true);
+            // The same model as the app makes from the trained weights.
+            string file=Path.Combine(folder,name+".onnx");
+            File.WriteAllBytes(file,new AiModel(Path.Combine(Bridge.Folder,"transformer","max.frt")).Write(h,w,oh,ow,name.StartsWith("fp8")));
+            using var engine=new AiEngine(Path.Combine(AiPackage.Folder,"onnxruntime.dll"),file,true);
             double started=clock.Elapsed.TotalMilliseconds;
-            var x=(Half*)NativeMemory.AllocZeroed((nuint)(6L*h*w));
-            var y=(Half*)NativeMemory.AllocZeroed((nuint)(6L*oh*ow));
+            byte* x=(byte*)NativeMemory.AllocZeroed((nuint)(4L*h*w)),y=(byte*)NativeMemory.AllocZeroed((nuint)(4L*oh*ow));
             string sample=Path.Combine(folder,$"in-{h}x{w}.rgb"),wanted=Path.Combine(folder,$"out-{h}x{w}.rgb");
             byte[]? picture=File.Exists(sample)?File.ReadAllBytes(sample):null;
-            for(long i=0;i<(long)h*w;i++)for(int c=0;c<3;c++)x[c*(long)h*w+i]=(Half)((picture!=null?picture[3*i+c]:(byte)((i%w/7+i/w/5+40*c)&255))/255f);
-            nint a=engine.Tensor(x,(nuint)(6L*h*w),new long[]{1,3,h,w},true),b=engine.Tensor(y,(nuint)(6L*oh*ow),new long[]{1,3,oh,ow},true);
+            for(long i=0;i<(long)h*w;i++){for(int c=0;c<3;c++)x[4*i+c]=picture!=null?picture[3*i+c]:(byte)(i%w/7+i/w/5+40*c);x[4*i+3]=255;}
+            nint a=engine.Bytes(x,(nuint)(4L*h*w),new long[]{1,h,w,4}),b=engine.Bytes(y,(nuint)(4L*oh*ow),new long[]{1,oh,ow,4});
             clock.Restart();engine.Run(a,b);double first=clock.Elapsed.TotalMilliseconds;
             var times=new List<double>();
             var whole=Stopwatch.StartNew();
@@ -69,7 +71,7 @@ static unsafe class AiTest
             double match=0;
             if(picture!=null && File.Exists(wanted)){
                 var want=File.ReadAllBytes(wanted);double sum=0;long n=(long)oh*ow;
-                for(long i=0;i<n;i++)for(int c=0;c<3;c++){double d=Math.Clamp(Math.Round(255*(double)y[c*n+i]),0,255)-want[3*i+c];sum+=d*d;}
+                for(long i=0;i<n;i++)for(int c=0;c<3;c++){double d=y[4*i+c]-want[3*i+c];sum+=d*d;}
                 match=sum==0?99:10*Math.Log10(65025/(sum/(3*n)));
             }
             result=new(name,null,started,first,times[times.Count/2],times[^1],match,h,w);

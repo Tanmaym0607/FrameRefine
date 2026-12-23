@@ -111,6 +111,13 @@ sealed unsafe class AiEngine : IDisposable
         pinned.Add(value);
         return value;
     }
+    public nint Bytes(byte* data,nuint bytes,long[] shape)
+    {
+        nint value;
+        fixed(long* s=shape)Check(((delegate* unmanaged<nint,void*,nuint,long*,nuint,int,nint*,void*>)api[49])(memory,data,bytes,s,(nuint)shape.Length,2,&value));
+        pinned.Add(value);
+        return value;
+    }
     public void Run(nint input,nint output)
     {
         fixed(byte* from=Utf8("picture"),to=Utf8("larger")){

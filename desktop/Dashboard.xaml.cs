@@ -21,6 +21,7 @@ public partial class Dashboard: Window
     const string Page="https://"+Domain+"/dashboard.html";
     WebView2? view;
     bool ready;
+    AiHost? ai;
     string gpu="—",last="";
     internal string? PreviewFile;
     internal bool Working {get;private set;}
@@ -53,7 +54,7 @@ public partial class Dashboard: Window
         owner.Changed+=Refresh;
         Closing+=(_,e)=>{
             if(!Application.Current.Dispatcher.HasShutdownStarted){e.Cancel=true;Hide();}
-            else view?.Dispose();
+            else{ai?.Dispose();view?.Dispose();}
         };
     }
     public async void Reveal()
@@ -91,6 +92,7 @@ public partial class Dashboard: Window
                 }else e.Cancel=true;
             };
             core.WebMessageReceived+=Receive;
+            ai=new AiHost(env,core);
             core.Navigate(Page);
         }catch(Exception ex){Notice.Text=ex.Message;if(view!=null)PanelHost.Children.Remove(view);view?.Dispose();view=null;}
     }
@@ -120,6 +122,7 @@ public partial class Dashboard: Window
                 case "checkUpdate":if(Updates!=null)await Updates.Check(true);break;
                 // A file is being converted. Keep the PC awake and do not update meanwhile.
                 case "working":Working=m.Value.GetBoolean();SetThreadExecutionState(Working?0x80000001:0x80000000);break;
+                case "ai":if(ai!=null)await ai.Handle(m.Value);break;
                 case "togglePair":owner.TogglePair();break;
                 case "toggleFG":owner.Toggle(true);break;
                 case "toggleUpscale":owner.Toggle(false);break;
