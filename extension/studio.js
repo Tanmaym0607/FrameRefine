@@ -192,34 +192,37 @@ window.openImageStudio=function(state){
     if(!ctx)throw Error('Unable to allocate the output image.');
     return [canvas,ctx];
   };
-  // Doubles the picture tile by tile, twice for 3x and 4x. null when cancelled.
-  // The result is put into width x height.
+  // Starting the transformer takes a while, so keep it for the next picture.
+  let kept;
+  async function neuralTransformer(){
+    const {head}=loaded.max,key=[head.date,head.hours,head.steps].join();
+    if(kept && (kept.key!==key || kept.net.error)){kept.net.destroy();kept=null;}
+    kept??={key,net:await FrameRefineTransformer.create(loaded.max)};
+    return kept.net;
+  }
+  // Doubles the picture, twice for 3x and 4x. null when cancelled. The canvas
+  // has width x height and belongs to the caller until the next picture.
   async function withTransformer(engine,source,width,height,step){
-    let picture=source;
-    const passes=width<=source.width*2?1:2;
+    const {width:w,height:h}=source,passes=width<=w*2?1:2;
+    // Transparent pixels would bring their hidden color into the edges.
+    const flat=new OffscreenCanvas(w,h),ctx=flat.getContext('2d',{alpha:false});
+    ctx.fillStyle='#808080';ctx.fillRect(0,0,w,h);ctx.drawImage(source,0,0);
+    let picture=engine.texture(w,h);
+    engine.device.queue.copyExternalImageToTexture({source:flat},{texture:picture},[w,h]);
     for(let pass=0;pass<passes;pass++){
-      const w=picture.width,h=picture.height,[small,from]=surface(w,h);
-      // Transparent pixels would bring their hidden color into the edges.
-      if(!pass){from.fillStyle='#808080';from.fillRect(0,0,w,h);}
-      from.drawImage(picture,0,0);
-      const pixels=from.getImageData(0,0,w,h).data;
-      const [large,to]=surface(w*2,h*2);
-      const finished=await engine.double(pixels,w,h,(bytes,size,edge,x,y,cw,ch)=>
-        to.putImageData(new ImageData(bytes,size,size),x-edge,y-edge,edge,edge,cw,ch),async(done,total)=>{
+      const larger=await engine.double(picture,async(done,total)=>{
         step?.(done,total,pass,passes);
         await breathe();
         return !cancelled;
-      });
-      small.width=0;
-      if(!finished)return null;
-      if(picture!==source)picture.width=0;
-      picture=large;
+      }).finally(()=>picture.destroy());
+      if(!larger)return null;
+      picture=larger;
     }
-    if(picture.width===width && picture.height===height)return picture;
-    const [result,ctx]=surface(width,height);
-    ctx.imageSmoothingQuality='high';
-    ctx.drawImage(picture,0,0,width,height);
-    picture.width=0;
+    const shown=engine.show(picture);
+    if(shown.width===width && shown.height===height)return shown;
+    const result=new OffscreenCanvas(width,height),to=result.getContext('2d',{alpha:false});
+    to.imageSmoothingQuality='high';
+    to.drawImage(shown,0,0,width,height);
     return result;
   }
   const tiles=(done,total,pass,passes)=>{
@@ -259,7 +262,7 @@ window.openImageStudio=function(state){
       const codec=await M.getFirstEncodableVideoCodec(ow*oh<=4096*2304?['avc','hevc','av1','vp9']:['hevc','av1','vp9'],{width:ow,height:oh,quality:new M.Quality(bitrate)});
       if(!codec)throw Error('This PC cannot write a video of '+ow+' × '+oh+'. Choose a smaller scale.');
       const gpu=document.createElement('canvas'),lost=()=>error;
-      if(learnt)engine=await FrameRefineTransformer.create(loaded.max);
+      if(learnt)engine=await neuralTransformer();
       else{
         engine=await FrameRefineEngine.create(gpu,false,reason=>error=reason);
         const limit=engine.device.limits.maxTextureDimension2D;
@@ -293,7 +296,7 @@ window.openImageStudio=function(state){
           if(!made)return null;
           // Copy at once. The picture of a GPU canvas is gone after this turn.
           const frame=new VideoFrame(made,{timestamp:Math.round(timestamp*1e6),duration:Math.round(duration*1e6),alpha:'discard'});
-          if(learnt)made.width=0;else await engine.device.queue.onSubmittedWorkDone();
+          await engine.device.queue.onSubmittedWorkDone();
           spent+=performance.now()-began;done++;
           progress.value=done/total;
           if(!hold)report('Frame '+done+' of about '+total+' · '+(1000*done/spent).toFixed(1)+' FPS'+(done>4?' · '+clock(spent/done*Math.max(0,total-done)/1000)+' left':''));
@@ -315,7 +318,7 @@ window.openImageStudio=function(state){
         // Windows made an empty file when the place was chosen.
         try{if(!(await handle.getFile()).size)await handle.remove();}catch{}
       }
-      input?.dispose();texture?.destroy();engine?.destroy();working(false);
+      input?.dispose();texture?.destroy();if(!learnt)engine?.destroy();working(false);
       controls.forEach(el=>el.disabled=false);
       running=converting=false;progress.hidden=true;describe();
       if(cancelled)report('Cancelled. Nothing was saved.');
@@ -324,7 +327,7 @@ window.openImageStudio=function(state){
   run.onclick=async()=>{
     if(running){cancelled=true;gate?.();gate=null;return;}
     cancelled=false;running=true;describe();
-    const began=performance.now(),controls=[architecture,model,scale,$('chooseImage'),$('frameAt')];
+    const controls=[architecture,model,scale,$('chooseImage'),$('frameAt')];
     controls.forEach(el=>el.disabled=true);
     reset();progress.hidden=false;progress.value=0;
     let engine,texture,error;
@@ -335,15 +338,18 @@ window.openImageStudio=function(state){
       const gpu=document.createElement('canvas');
       report('Preparing GPU…');
       if(transformer()){
-        engine=await FrameRefineTransformer.create(loaded.max);
-        const result=await withTransformer(engine,source,w*factor,h*factor,tiles);
-        if(!result || cancelled)return;
-        const ctx=result.getContext('2d');
+        const net=await neuralTransformer();
+        if(cancelled)return;
+        const began=performance.now(),made=await withTransformer(net,source,w*factor,h*factor,tiles);
+        if(!made || cancelled)return;
+        const [result,ctx]=surface(w*factor,h*factor);
+        ctx.drawImage(made,0,0);
         ctx.globalCompositeOperation='destination-in';
         ctx.drawImage(source,0,0,result.width,result.height);
         ctx.globalCompositeOperation='source-over';
         output=result;wipe.disabled=$('saveImage').disabled=false;draw();
-        report(w+' × '+h+' → '+result.width+' × '+result.height+' · Transformer'+(movie?' · the whole video takes about '+clock((performance.now()-began)/1000*movie.duration*movie.fps):''));
+        const seconds=(performance.now()-began)/1000;
+        report(w+' × '+h+' → '+result.width+' × '+result.height+' · Transformer · '+seconds.toFixed(seconds<10?2:0)+' s'+(movie?' · the whole video takes about '+clock(seconds*movie.duration*movie.fps):''));
         return;
       }
       engine=await FrameRefineEngine.create(gpu,false,reason=>error=reason);
