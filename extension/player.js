@@ -82,7 +82,8 @@
     const release=data=>send('consumed',{slot:data.slot});
     // One picture on the GPU and one behind it. With only one, the GPU waits
     // for every upload, and a 60 FPS source falls behind at once.
-    const room=()=>(engine.pending||0)<2;
+    // Lite works in pieces between the refreshes. The next picture waits for the last one.
+    const room=()=>(engine.pending||0)<2 && !engine.job;
     function samples(count){
       const row=pitch(width,hdr?8:4)/(hdr?2:1),from=lastSlot*row*height+1;
       const line=(n,at)=>Float64Array.from({length:n},(_,i)=>codes[pixels[at(i)+from]]);
@@ -171,7 +172,7 @@
       engine.resetHistory();
       engine.process(source,{upscale:current.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,rate:1,captured:captured(),restore:usable(),interval,compare:current.compare,split:current.split,
         player,white,nativeFit:!!nativeWidth});
-      engine.device.queue.onSubmittedWorkDone().then(()=>{
+      engine.finished().then(()=>{
         indicator.update(current,level,null,0,0,!!engine.transforming);
         send('shown');
         send('stats',{metrics:{state:'Paused',reason:['Enhanced still · '+engine.modelName,found()].filter(Boolean).join(' · '),source:source.videoWidth+' × '+source.videoHeight,
@@ -260,7 +261,7 @@
       // Until the rate is known, use the path that keeps up with 60 FPS.
       engine.process(source,{fastSource:known<6 || start<fastUntil,upscale:settings.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,captured:captured(),restore:usable(),rate,interval,dynamic:settings.frames===0,compare:settings.compare,split:settings.split,
         player,white,nativeFit:!!nativeWidth});
-      engine.device.queue.onSubmittedWorkDone().then(()=>{
+      engine.finished().then(()=>{
         const now=performance.now();
         // The time for this picture, without the wait for the one before it.
         const cost=now-Math.max(uploaded,lastDone);

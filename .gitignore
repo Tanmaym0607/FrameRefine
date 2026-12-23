@@ -11,6 +11,7 @@ __pycache__/
 /tests/*
 !/tests/dynamic-fps.cjs
 !/tests/sixty-fps.cjs
+!/tests/lite-pieces.cjs
 !/tests/frame-rate.cjs
 !/tests/pipeline.cjs
 !/tests/render-size.cjs

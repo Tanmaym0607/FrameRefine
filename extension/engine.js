@@ -287,9 +287,11 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   }
 
   release() {
+    this.job?.drop();
     for (const t of this.resources) t.destroy();
     this.resources=[];
-    this.motion=null;
+    this.motion=this.visible=null;
+    this.spare={};
     this.groups=new Map();
     this.settled=undefined;
     this.relief=this.strain=this.raised=0;
@@ -298,6 +300,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   }
 
   resetHistory() {
+    this.job?.drop();
     this.slotRemainder=0;
     this.history=false;
     this.priorMotion=false;
@@ -488,6 +491,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   }
 
   process(video, opts) {
+    this.flush();
     const {ow,oh,level,interval,rate,compare}=opts;
     const w=video.videoWidth, h=video.videoHeight;
     if (Math.max(w,h,ow,oh)>this.device.limits.maxTextureDimension2D)
@@ -538,6 +542,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       generation?0:1,compare?(opts.split??50)/100:0,+(!!model || this.refined || !!transformer),+(level>=2),+this.priorMotion,opts.white || 1,+aggressive,+cascade,
       +(width!==ow || height!==oh)]);
     d.queue.writeBuffer(this.uniform,0,this.values);
+    // Everything after the prediction. It changes what is on the screen.
+    const rest=(encoder,enc,staged)=>this.complete(encoder,enc,{level,interval,rate,wants,steady,temporal,resized,model,desired},staged);
     const encoder=d.createCommandEncoder(), enc=encoder.beginComputePass();
     const unpack=opts.player?.packed?'playerPacked':'playerDecode';
     if(this.fgOnly){
@@ -549,12 +555,39 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       this.run(enc,opts.player?opts.player.packed?unpack:'playerKeep':'keep',[external],this.current);
       if(wants)this.measure(enc,this.current);
     }else{
+      if(this.lite){
+        // The original side of a comparison stays on the screen meanwhile.
+        for(const name of ['raw','full'])if(this[name] && this.visible===this[name]){
+          const {width:w,height:h}=this[name];
+          this.spare[name]??=this.texture(w,h);
+          [this[name],this.spare[name]]=[this.spare[name],this[name]];
+        }
+      }
       if(this.restore)this.recover(enc,external);
       else this.run(enc,opts.player?unpack:'decode',[external],this.raw);
       if(this.full)this.run(enc,unpack,[external],this.full);
     this.run(enc,'clean',[this.raw],this.base);
     for (const step of this.passes) this.runNetworkPass(enc,step);
     transformer?.net.record(enc);
+    if(this.lite && !transformer){
+      // Lite needs longer than one refresh of a fast display. In one go the
+      // generated frames would wait for it, so it goes in short pieces.
+      this.stage(encoder,enc,rest);
+      return;
+    }
+    }
+    rest(encoder,enc);
+  }
+
+  complete(encoder,enc,{level,interval,rate,wants,steady,temporal,resized,model,desired},staged) {
+    const d=this.device,generation=wants && this.primed;
+    if(staged){
+      // Refreshes and settings used the parameters since the first piece.
+      this.values[2]=+this.history;this.values[7]=generation?0:1;this.values[11]=+this.priorMotion;
+      d.queue.writeBuffer(this.uniform,0,this.values);
+    }
+    this.visible=this.full||this.raw||this.current;
+    if(!this.fgOnly){
     this.run(enc,'reconstruct',[this.base,this.prediction,this.highPass,...this.edges],this.restore?.inner||this.fresh);
     if(this.restore)this.pass(enc,'compose',[this.restore.inner.view,this.full.view,this.raw.view,this.restore.box,this.restore.exact],this.fresh);
     [this.older,this.old,this.current]=[this.old,this.current,this.older];
@@ -595,6 +628,48 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.model=model;
     this.modelStatus=this.networks[desired]?.status;
   }
+
+  // One real frame in pieces. The next piece starts when the one before it is
+  // done, so a refresh waits for one piece at most. What is on the screen does
+  // not change until the last piece.
+  stage(encoder,enc,rest) {
+    this.flush();
+    const {pieces}=this.lite,start=performance.now();
+    let end;
+    const job=this.job={next:0,done:new Promise(resolve=>end=resolve)};
+    this.busy=true;
+    this.pending=(this.pending||0)+1;
+    const step=()=>{
+      const last=job.next===pieces.length,target=encoder||this.device.createCommandEncoder({label:last?'Lite end':'Lite '+job.next});
+      const pass=enc||target.beginComputePass();
+      encoder=enc=null;
+      if(last){this.job=null;this.quiet=true;rest(target,pass,true);this.quiet=false;}
+      else{
+        pieces[job.next++](pass);
+        pass.end();
+        this.device.queue.submit([target.finish()]);
+      }
+      return last;
+    };
+    const finish=()=>this.device.queue.onSubmittedWorkDone().then(()=>{
+      this.busy=--this.pending>0;
+      if(this.measured || this.relief)this.pressure((performance.now()-start)/this.interval);
+      end();
+    });
+    const go=()=>{
+      if(this.closed || this.job!==job)return;
+      if(step())finish();
+      else this.device.queue.onSubmittedWorkDone().then(go);
+    };
+    // A setting changed or the next frame is here. Send everything that is left.
+    job.rush=()=>{while(!step());finish();};
+    // Another video, another place in it or another size. This picture is void.
+    job.drop=()=>{this.job=null;this.busy=--this.pending>0;end();};
+    go();
+  }
+  flush() {this.job?.rush();}
+  // Resolves when the picture of the last process() is finished.
+  finished() {return this.job?.done || this.device.queue.onSubmittedWorkDone();}
 
   // Move the comparison line on the picture already on the GPU.
   setSplit(percent) {
@@ -781,7 +856,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       view:this.context.getCurrentTexture().createView(),loadOp:'clear',
       clearValue:[0,0,0,1],storeOp:'store'
     }]});
-    const mixed=this.mixing,raw=this.full||this.raw||this.current;
+    const mixed=this.mixing,raw=this.visible||this.current;
     const [pipeline,...textures]=mixed || this.fgOnly?
       [this.mixer,this.motion?.ready||this.current,this.motion?.readyOld||this.old,mixed?this.motion.moment:this.old,raw]:
       [this.display,this.current,raw];
@@ -802,7 +877,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
         this.syntheticBusy=--this.flying>1;
         if(this.splitLate && !this.syntheticBusy)this.setSplit(this.values[8]*100);
       });
-    }else{
+    }else if(!this.quiet){ // stage() counts its frame itself, once
       this.busy=true;
       this.pending=(this.pending||0)+1;
       this.device.queue.onSubmittedWorkDone().then(()=>{

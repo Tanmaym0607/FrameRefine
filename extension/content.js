@@ -477,7 +477,7 @@
       s.stillKey=key;s.shownSplit=split;
       engine.resetHistory();
       engine.process(v,{upscale:settings.upscale,ow:s.ow,oh:s.oh,plane:s.plane,level,interval:s.interval,rate:1,compare:settings.compare,split});
-      engine.device.queue.onSubmittedWorkDone().then(()=>{
+      engine.finished().then(()=>{
         if(s.closed || !v.paused || s.stillKey!==key)return;
         if(!s.output)revealSurface(s);
         s.indicator.update(settings,level,null,s.cropX,s.cropY);
@@ -632,7 +632,7 @@
             if(s.layout!==engine.allocation){
               s.layout=engine.allocation;s.warm=true;s.ms=0;s.overloaded=s.badDecode=0;
             }
-            engine.device.queue.onSubmittedWorkDone().then(()=>{
+            engine.finished().then(()=>{
               if(s.closed || generation!==s.generation)return;
               if(v.paused){still(s);return;}
               if(!s.output)revealSurface(s);

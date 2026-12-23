@@ -5,7 +5,8 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const turn=()=>new Promise(r=>setImmediate(r));
 const texture=()=>({createView(){return{}},destroy(){}});
 
-function world({dir,hz,gpu,extra,draw,transfer,slow=transfer*.1,fast=transfer*.1}){
+// lite: ms of the pieces of one real frame, the first and the last one included.
+function world({dir,hz,gpu,extra,draw,transfer,lite,slow=transfer*.1,fast=transfer*.1}){
   const w={main:0,free:0,raf:[],renders:[],pictures:[],source:0,shownSource:0,upload(){}};
   let events=[],order=0,work=0,drew=false;
   w.at=(time,run)=>{events.push({time,run,order:order++});};
@@ -30,10 +31,10 @@ function world({dir,hz,gpu,extra,draw,transfer,slow=transfer*.1,fast=transfer*.1
     createTexture:texture,createBuffer:()=>({destroy(){},unmap(){},getMappedRange:()=>new ArrayBuffer(0),mapAsync:()=>new Promise(r=>w.at(w.free+.3,()=>r()))}),createSampler:()=>({}),createShaderModule:()=>({}),
     createBindGroup:()=>({}),createComputePipelineAsync:async()=>any(),createRenderPipelineAsync:async()=>any(),
     importExternalTexture:()=>({}),
-    createCommandEncoder:()=>{
+    createCommandEncoder:({label}={})=>{
       let passes=0;
       const pass={setPipeline(){},setBindGroup(){},dispatchWorkgroups(){passes++;},draw(){},end(){}};
-      return {copyBufferToTexture(){passes=-1;},beginComputePass:()=>pass,beginRenderPass:()=>pass,finish:()=>passes};
+      return {copyBufferToTexture(){passes=-1;},beginComputePass:()=>pass,beginRenderPass:()=>pass,finish:()=>lite && /^Lite/.test(label)?{piece:label}:passes};
     },
     // One queue, in order. A submission is priced by what it holds.
     queue:{writeBuffer(){},
@@ -43,9 +44,9 @@ function world({dir,hz,gpu,extra,draw,transfer,slow=transfer*.1,fast=transfer*.1
       },
       submit([passes]){
         if(passes<0){w.main+=transfer*.5;work+=fast;return;}
-        const real=passes>3;
-        w.free=Math.max(w.free,w.main)+(real?gpu*(w.engine.views>1?extra:1):draw)+work;work=0;
-        if(real)w.renders.push(w.main);
+        const end=passes.piece==='Lite end',piece=passes.piece && (end?lite.length-1:+passes.piece.split(' ')[1]),real=passes.piece || passes>3;
+        w.free=Math.max(w.free,w.main)+(!real?draw:!lite?gpu*(w.engine.views>1?extra:1):lite[piece||0])+work;work=0;
+        if(lite?end:real)w.renders.push(w.main);
         if(!real || drew)w.pictures.push(w.free);
         drew=false;
       },
@@ -69,7 +70,11 @@ function world({dir,hz,gpu,extra,draw,transfer,slow=transfer*.1,fast=transfer*.1
   for(const name of ['models.js','shaders.js','engine.js','restore.js'])w.load(name);
   vm.runInContext('globalThis.Engine=FrameRefineEngine',scope);
   const create=scope.Engine.create;
-  scope.Engine.create=async(...a)=>w.engine=await create.apply(scope.Engine,a);
+  scope.Engine.create=async(...a)=>{
+    w.engine=await create.apply(scope.Engine,a);
+    if(lite)w.engine.lite={pieces:Array.from({length:lite.length-1},()=>pass=>{for(let i=0;i<4;i++)pass.dispatchWorkgroups(1);})};
+    return w.engine;
+  };
   // Skip the first two seconds.
   w.result=(end,seconds,report)=>{
     const from=end-(seconds-2)*1000,span=(end-from)/1000;
@@ -100,8 +105,8 @@ const options=(target,frames,rest)=>({preset:'detail',compare:false,split:50,ind
 // it on the GPU (.1). shared: capture and rendering use the same GPU.
 async function run({dir=path.join(__dirname,'../extension'),source=60,hz=165,target=90,frames=0,gpu=8,draw=1,transfer=8,
     width=2560,height=1440,native=[2560,1440],browser=false,hdr=true,upscale=true,mode='aggressive',shared=false,rules,
-    extra=1.7,seconds=6,start=100,twins=0,updates=0,repeats=0,late=0,change=()=>.6,small=.04,packed=false,slow,fast}={}){
-  const w=world({dir,hz,gpu,extra,draw,transfer,slow,fast});
+    extra=1.7,seconds=6,start=100,twins=0,updates=0,repeats=0,late=0,change=()=>.6,small=.04,packed=false,slow,fast,lite}={}){
+  const w=world({dir,hz,gpu,extra,draw,transfer,slow,fast,lite});
   const listeners={},sent=[],intervals=[];
   const legacy=!/slot/.test(fs.readFileSync(path.join(dir,'player.js'),'utf8'));
   const slots=legacy?1:3,size=Math.ceil(width*(hdr?8:4)/(legacy?1:256))*(legacy?1:256)*height;
@@ -215,8 +220,8 @@ async function run({dir=path.join(__dirname,'../extension'),source=60,hz=165,tar
 // The extension on a playing video. late(n) delays the page's callback for
 // source frame n by that many refreshes, as a busy page does.
 async function runExtension({dir=path.join(__dirname,'../extension'),source=60,hz=165,target=90,frames=0,gpu=8,draw=1,
-    width=1920,height=1080,mode='aggressive',extra=1.7,seconds=6,late=()=>0}={}){
-  const w=world({dir,hz,gpu,extra,draw,transfer:0});
+    width=1920,height=1080,mode='aggressive',extra=1.7,seconds=6,late=()=>0,lite}={}){
+  const w=world({dir,hz,gpu,extra,draw,transfer:0,lite});
   const {scope}=w,none=()=>{},box={left:0,top:0,right:2560,bottom:1440,width:2560,height:1440};
   let callback,id=0,visit,link,stats,scan;
   const element=()=>({...w.canvas(),isConnected:true,setAttribute:none,hasAttribute:()=>false,removeAttribute:none,remove:none,matches:()=>false,getBoundingClientRect:()=>box});
