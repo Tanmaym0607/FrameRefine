@@ -38,5 +38,6 @@ candidate-model.json
 .env*
 *.pem
 *.pfx
-# Trained by Tanmay on his own PC. Not published until he says so.
+# Trained by Tanmay on his own PC. Only Lite is published.
 *.frl
+!/extension/models/lite.frl

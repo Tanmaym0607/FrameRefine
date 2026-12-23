@@ -51,6 +51,6 @@ The report compares the model with bicubic and with the 16-channel CNN on the he
 
 ## In the app
 
-The Image & video tab offers the full transformer for pictures and video files. Live video offers Adaptive, Transformer Lite once it is trained, and CNN. Weights are read from `%LOCALAPPDATA%\FrameRefine\transformer\<model>.frt`.
+The Image & video tab offers the full transformer for pictures and video files. Live video offers Transformer Lite and CNN. The weights of Lite are in `extension/models/lite.frl`. Those of the full transformer are read from `%LOCALAPPDATA%\FrameRefine\transformer\<model>.frt`.
 
 Still images go through in tiles of 192 pixels. In a video the whole frame goes through at once, on the engine's own device. Its output takes the place of the CNN's prediction, which is the luminance at twice the size, so color, HDR, split view, history and frame generation work as before. Before its first use at a new size, the model is timed on an empty picture. It is used when it takes at most 70% of a frame, or 44% with frame generation. The CNN runs until then, and whenever the transformer is not trained or too slow.

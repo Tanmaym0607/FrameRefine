@@ -11,3 +11,6 @@ GLSL and update its SHA256 digest in models.mjs. From the parent folder run
 node extension/models/models.mjs. Load the modified extension folder via
 Load unpacked in a developer-mode Chromium browser. Preserve the manifest
 public key for communication with the desktop host.
+
+lite.frl holds the weights of Transformer Lite, trained for FrameRefine in December 2026.
+It is not part of FSRCNNX. See Notices.txt for the training data.

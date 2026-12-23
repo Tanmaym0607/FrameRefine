@@ -26,13 +26,13 @@ With **Update automatically** on, FrameRefine asks GitHub every 30 minutes wheth
 
 An update replaces the program's own files. Other files and folders in the install folder stay. The replaced files are kept in `%LOCALAPPDATA%\FrameRefine\updates\previous`, and `update.log` next to it records each update. If anything fails, the old files go back. The installer is not signed, so an update is as trustworthy as the GitHub account that publishes it.
 
-## Architecture: Adaptive, Transformer Lite or CNN
+## Architecture: Transformer Lite or CNN
 
-**Playback** has one **Architecture** menu. **Adaptive** picks what the PC can keep up with. **Transformer Lite** is a small model for live video. It cannot be chosen until its training is finished. **CNN** opens a second menu with Efficient, Balanced, Quality and Aggressive.
+**Playback** has an **Architecture** menu and a **Mode** menu. **Transformer Lite** is a small model for live video up to 1440p. **Always on** keeps it whatever it costs. **Adaptive** uses the CNN while Lite takes longer per frame than the video and frame generation leave. **CNN** offers Adaptive, Efficient, Balanced, Quality and Aggressive, and never uses Lite.
 
 **Image & video** works on files. It offers the full **Transformer**, which has no modes, and the CNN with its four modes. Videos are converted to MP4 at 2×–4× with the original sound. The place is chosen before anything is written, an unfinished file is deleted, and a conversion can be paused. HDR videos are not supported yet.
 
-The app contains no transformer weights. They are trained on the user's own PC and read from `%LOCALAPPDATA%\FrameRefine\transformer`. The full transformer is used for files only. Live video uses the CNN for now. The design is in `docs/transformer.md`.
+The app contains the weights of Transformer Lite and of the CNN. The weights of the full Transformer are not included. They are trained on the user's own PC and read from `%LOCALAPPDATA%\FrameRefine\transformer`. The full Transformer is used for files only. The design is in `docs/transformer.md`.
 
 ## Playback controls
 
