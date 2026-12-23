@@ -94,6 +94,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.groups = new Map();
     this.pipelines = {};
     this.refused = {};
+    this.real = {};
     this.known = {};
     this.resetHistory();
     device.lost.then(() => {if (!this.closed) fault('GPU disconnected');});
@@ -208,29 +209,68 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   // for this video. Until then, and otherwise, the CNN keeps running.
   // opts.lite: 'first' stays with Lite, whatever it costs, 'auto' uses the CNN when
   // Lite is too slow, 'file' has all the time it needs, anything else is the CNN.
+  // Too slow is a matter of time only: what Lite takes for a picture of this size
+  // against what the video leaves for one. 20 ms are too long for 60 FPS and fit
+  // into 30 FPS. Generated frames need a part of that time as well.
   liteFor(w,h,{lite:wish,interval,rate,ow,oh}) {
     const model=this.liteModel,key=w+'x'+h;
     if(!model || !wish){this.dropLite();return null;}
     this.wish=wish;
-    const refused=this.refused[key];
-    if(refused && performance.now()<refused.until){this.liteNote=refused.note;return null;}
+    const now=performance.now(),busy=(wish==='auto'?rate:this.allowed(rate))>1.05;
+    // The time between two frames, and how much of it Lite may take.
+    const share=interval*(busy?.8:1);
+    this.asked={share};
+    let refused=this.refused[key];
+    // A slower video or no generated frames any more: a new question.
+    if(refused?.share && share>1.2*refused.share){delete this.refused[key];refused=null;}
+    if(refused && now<refused.until){this.liteNote=refused.note;return null;}
     // For files 32-bit is fast enough and any size is fine.
-    const large=w*h>1920*1088;
+    const large=w*h>2560*1600;
     if(wish!=='file' && (large || !this.device.features?.has('shader-f16'))){
       this.dropLite();
-      this.liteNote=large?'Transformer Lite works on videos up to 1080p. This one is larger, so the CNN is used.':
+      this.liteNote=large?'Transformer Lite works on live videos up to 1440p. This one is larger, so the CNN is used.':
         'Transformer Lite needs a newer graphics card, so the CNN is used.';
       return null;
     }
     // What the rest of a real frame and the generated ones leave.
-    const busy=this.allowed(rate)>1.05,room=interval*(busy?.66:.8)-.8-.7*ow*oh/2e6;
+    const besides=.8+.7*ow*oh/2e6,room=busy?1.25*(interval*.66-besides):interval-besides;
     // The test ran on an idle card, which is slower. The real video decides.
-    const most=wish==='auto'?room*1.25:Infinity;
+    // Once it was too slow it has to fit clearly, or both take turns on the limit.
+    const most=wish==='auto'?room*(this.declined===key?.88:1):Infinity;
     const known=this.net?.key===key?this.net.ms:this.known[key];
+    const slow=(ms,left)=>'Transformer Lite needs about '+ms.toFixed(0)+' ms per frame here. This video leaves '+Math.max(1,left).toFixed(0)+' ms'+(busy?' with frame generation':'')+', so the CNN is used.';
     if(known>most){
       this.dropLite();
-      this.liteNote='Transformer Lite needs about '+known.toFixed(1)+' ms per frame here. This video leaves '+Math.max(1,room).toFixed(1)+' ms, so the CNN is used.';
+      this.declined=key;
+      this.liteNote=slow(known,room);
       return null;
+    }
+    this.declined='';
+    if(wish==='auto'){
+      // What it took in a real video of this size, with everything else running.
+      const real=this.real[key];
+      if(real && now>real.until)delete this.real[key];
+      else if(real && real.ms>share){
+        this.dropLite();
+        this.liteNote=slow(real.ms,share);
+        return null;
+      }
+      const over=this.lite && this.net?.key===key && this.gpuMs>share && now>(this.settled??Infinity);
+      this.over=over?this.over||now:0;
+      // The frame rate comes first. Fewer generated frames because of Lite are no
+      // way out here, only a sign that it is too slow.
+      const short=busy && this.lite && this.relief>0 && now>(this.settled??Infinity);
+      this.short=short?this.short||now:0;
+      if(short && now-this.short>3000){
+        this.short=0;
+        this.refuseLite('Your PC could not reach the target frame rate with Transformer Lite in this video, so the CNN is used.');
+        return null;
+      }
+      if(over && now-this.over>1500){
+        this.over=0;
+        this.refuseLite(slow(this.gpuMs,share));
+        return null;
+      }
     }
     if(this.net?.key!==key){
       this.dropLite();
@@ -255,9 +295,10 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   }
   refuseLite(note,pause=300000) {
     if(!this.net)return;
-    const {key}=this.net;
+    const {key}=this.net,until=performance.now()+pause;
+    if(this.lite && this.gpuMs && pause<Infinity)this.real[key]={ms:this.gpuMs,until};
     this.dropLite();
-    this.refused[key]={note,until:performance.now()+pause};
+    this.refused[key]={note,until,share:pause<Infinity?this.asked?.share:0};
     this.liteNote=note;
   }
   // timed: false for files, where nobody asks how fast it is.
