@@ -315,7 +315,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.spare={};
     this.groups=new Map();
     this.settled=undefined;
-    this.relief=this.strain=this.raised=0;
+    this.relief=this.strain=this.late=this.raised=0;
     this.patience=1500;
     this.resetHistory();
   }
@@ -804,10 +804,14 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const now=performance.now();
     this.relief??=0;
     // Compiling shaders and filling caches is not a slow GPU.
-    if(Object.values(this.networks).some(n=>n.status==='compiling') || this.net && !this.net.ms)this.settled=now+2000;
+    if(Object.values(this.networks||{}).some(n=>n.status==='compiling') || this.net && !this.net.ms)this.settled=now+2000;
     this.settled??=now+1500;
     if(now<this.settled)return;
-    this.strain=share>1?(this.strain||0)+1:Math.max(0,(this.strain||0)-.25);
+    // Lost frames show at once. A late one may only have come too close to the one
+    // before it, as in a browser that is busy for a moment, so that has to last.
+    this.late=share>1 && share<2?(this.late||0)+1:Math.max(0,(this.late||0)-.5);
+    this.strain=share>=2?(this.strain||0)+1:Math.max(0,(this.strain||0)-.25);
+    if(this.late>=8){this.strain=Math.max(5,this.strain);this.late=0;}
     if(this.lite){
       // Two or three lost frames a second never add up to strain, but they show.
       const tally=this.tally??={frames:0,lost:0};
@@ -819,7 +823,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
         this.tally={frames:0,lost:0,often};
       }
     }
-    if(share>.75)this.calm=now;
+    if(share>.9)this.calm=now;
     if(this.behind && now-this.behind>5000)this.behind=0;
     if(this.strain>=5 && now-(this.changed||0)>700){
       if(this.lite && this.wish==='auto'){
