@@ -71,8 +71,9 @@ static unsafe class AiTest
             Array.Sort(files,StringComparer.Ordinal);
             foreach(var own in files){
                 var words=Path.GetFileNameWithoutExtension(own).Split('-');
-                if(Measure("lite-"+words[1],words[2]) is {Error:null} r && r.Match>30)lite.Add((words[1],r.Live));
+                if(Measure("lite-"+words[1],words[2]) is {Error:null} r && (r.Match>30 || words[1].Contains("copy")))lite.Add((words[1],r.Live));
             }
+            lite.RemoveAll(l=>l.Name.Contains("copy"));
             if(lite.Count>0)Measure("lite-"+lite.MinBy(l=>l.Live).Name+"-replay","1088x1920");
             // With files for Lite in the folder it is only about Lite.
             if(files.Length>0){
@@ -157,7 +158,8 @@ static unsafe class AiTest
         int part=count/4;
         for(int i=0;i<part;i++)for(int c=0;c<4;c++)for(int k=0;k<4;k++){
             int expect=(byte)(want[4*(c*part+i)+k]+(k==3?128:0));
-            double got=floats?Math.Clamp(Math.Round((double)q[(long)(4*k+c)*part+i]+128),0,255):(byte)(((byte*)y)[4*(last?4*i+c:c*part+i)+k]+(k==3?128:0));
+            // Not a number: count it as far off, or nothing could be written down.
+            double got=floats?Half.IsFinite(q[(long)(4*k+c)*part+i])?Math.Clamp(Math.Round((double)q[(long)(4*k+c)*part+i]+128),0,255):expect<128?255:0:(byte)(((byte*)y)[4*(last?4*i+c:c*part+i)+k]+(k==3?128:0));
             sum+=(got-expect)*(got-expect);
         }
         return new(name,null,started,first,times[times.Count/2],live[(int)(live.Count*.95)],sum==0?99:10*Math.Log10(65025/(sum/(4L*count))),h,w,live[live.Count/2],card);
