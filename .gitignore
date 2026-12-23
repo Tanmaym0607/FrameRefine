@@ -13,6 +13,7 @@ __pycache__/
 !/tests/sixty-fps.cjs
 !/tests/video-plane.cjs
 !/tests/lite-pieces.cjs
+!/tests/lite-budget.cjs
 !/tests/frame-rate.cjs
 !/tests/pipeline.cjs
 !/tests/render-size.cjs

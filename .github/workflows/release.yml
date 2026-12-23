@@ -53,6 +53,8 @@ jobs:
           node tests/render-size.cjs
           node tests/sixty-fps.cjs
           node tests/frame-rate.cjs
+          node tests/lite-pieces.cjs
+          node tests/lite-budget.cjs
           ./tools/build.ps1
           $check=Join-Path $env:RUNNER_TEMP 'installer-check'
           $process=Start-Process dist/FrameRefine-Setup.exe -ArgumentList '--extract',$check -Wait -PassThru
