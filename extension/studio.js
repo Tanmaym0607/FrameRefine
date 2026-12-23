@@ -74,7 +74,7 @@ window.openImageStudio=function(state){
     $('coresGet').hidden=!!cores?.installed;
     $('coresGet').disabled=cores?.percent!=null;
     $('coresNote').textContent=cores?.installed?'The AI cores are not used: '+cores.problem:cores?.percent!=null?'Downloading '+cores.percent+'%':
-      cores?.problem || 'Your RTX card can do this faster on its AI cores. That needs NVIDIA\'s engine, 77 MB, downloaded once from pypi.org.';
+      cores?.problem || 'Your RTX card can do this faster on its AI cores. That needs NVIDIA\'s engine, 81 MB, downloaded once from pypi.org.';
     if(!on){$('imageNote').textContent='';return;}
     if(!found?.head){
       $('imageNote').textContent=found?.message || 'The Transformer is not trained yet. It appears here on its own once training has made a first version.';

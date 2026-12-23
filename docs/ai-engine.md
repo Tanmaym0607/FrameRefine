@@ -5,7 +5,7 @@ Transformer for files on the AI cores of an RTX card. Live video does not use it
 **Parts**
 
 - `desktop/AiModel.cs` turns `max.frt` into an ONNX model for one picture size, in 16 bits or FP8. No Python, no training, no calibration.
-- `desktop/AiEngine.cs` talks to ONNX Runtime with TensorRT for RTX. `AiPackage` downloads both once (77 MB, pypi.org, checked with SHA-256) into `%LOCALAPPDATA%\FrameRefine\ai`.
+- `desktop/AiEngine.cs` talks to ONNX Runtime with TensorRT for RTX. `AiPackage` downloads both once (81 MB, pypi.org, checked with SHA-256) into `%LOCALAPPDATA%\FrameRefine\ai`.
 - `desktop/AiWorker.cs` is the process `FrameRefine.exe --ai-engine`. Orders and answers are lines of JSON.
 - `desktop/AiHost.cs` starts it and shares two blocks of memory between page, app and engine.
 - `extension/ai.js` and `studio.js` are the page. Any failure goes on with `transformer.js` (WebGPU), also in the middle of a video.
