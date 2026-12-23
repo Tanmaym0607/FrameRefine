@@ -8,7 +8,7 @@ window.openImageStudio=function(state){
       <div class="toolbar">
         <button id="chooseImage">Open file</button>
         <input type="file" accept="image/png,image/jpeg,image/webp,image/bmp,video/mp4,video/webm,video/quicktime,video/x-matroska,.mkv,.mov,.m4v" hidden id="imageFile">
-        <label><span class="caption">Architecture<button class="info" type="button" id="aboutImage" aria-label="About this model">i</button></span><select id="imageArchitecture"><option value="transformer">Transformer</option><option value="cnn">CNN</option></select></label>
+        <label><span class="caption">Architecture<button class="info" type="button" id="aboutImage" aria-label="About this model">i</button></span><select id="imageArchitecture"><option value="transformer">Transformer</option><option value="lite">Transformer Lite</option><option value="cnn">CNN</option></select></label>
         <label id="imageModelBox">Model<select id="imageModel">
           <option value="efficient">Efficient</option><option value="balanced">Balanced</option>
           <option value="max">Quality</option><option value="aggressive">Aggressive</option>
@@ -42,10 +42,12 @@ window.openImageStudio=function(state){
   const info={efficient:'Spatial resampling and edge cleanup without a neural network.',balanced:'FSRCNNX 8-channel reconstruction.',
     max:'FSRCNNX 16-channel reconstruction. Still images use spatial detail without temporal blending.',
     aggressive:'16-channel neural ensemble with context-based texture synthesis. At 3× and 4× it also runs a second neural stage. Inferred details can be inaccurate.'};
-  const architecture=$('imageArchitecture'),transformer=()=>architecture.value==='transformer';
+  const architecture=$('imageArchitecture'),transformer=()=>architecture.value==='transformer',light=()=>architecture.value==='lite';
   const learned='Your own trained Transformer. It compares every area with its surroundings and stays faithful to the original. Best quality, and by far the slowest.';
-  // There is one transformer, so only the CNN has modes.
-  const chosen=()=>transformer()?'max':model.value;
+  const quick='The small model that also runs in live video. It uses the frames before, so the picture is calm. Much faster than the Transformer, made for long videos.';
+  let lite=null;
+  // Only the CNN has modes.
+  const chosen=()=>transformer() || light()?'max':model.value;
   const loaded={};
   model.value=info[state?.settings?.mode]?state.settings.mode:'max';
   let source,filename,output,movie,cancelled=false,running=false,converting=false,zoom=false;
@@ -61,7 +63,9 @@ window.openImageStudio=function(state){
   // How good the transformer is, and whether it is there.
   function describe(){
     const on=transformer(),found=loaded.max;
-    $('imageModelBox').hidden=on;
+    $('imageModelBox').hidden=on || light();
+    // Pictures get the full Transformer. Lite is for videos.
+    architecture.querySelector('[value=lite]').hidden=!lite || !movie;
     run.disabled=!running && (!source || on && !found?.head);
     run.textContent=running?'Cancel':movie?'Preview frame':'Upscale';
     $('saveImage').hidden=!!movie || running;
@@ -99,11 +103,12 @@ window.openImageStudio=function(state){
   $('studio').refresh=async()=>{
     cores?.ask();
     await find('max');
+    lite??=await FrameRefineEngine.lite();
     // Without a trained model there is nothing to choose.
     if(!source && !loaded.max?.head)architecture.value='cnn';
     describe();
   };
-  const help=()=>{$('imageHelp').textContent=transformer()?learned:info[model.value];describe();};
+  const help=()=>{$('imageHelp').textContent=transformer()?learned:light()?quick:info[model.value];describe();};
   $('aboutImage').onclick=()=>{$('imageHelp').hidden=!$('imageHelp').hidden;help();};
   help();
   function layout(){
@@ -153,7 +158,7 @@ window.openImageStudio=function(state){
       reset();
     }catch(e){report(e.message || 'This file cannot be opened.');}
   }
-  function close(){source?.close();movie?.input.dispose();source=movie=null;}
+  function close(){if(light())architecture.value=loaded.max?.head?'transformer':'cnn';source?.close();movie?.input.dispose();source=movie=null;}
   async function openMovie(file){
     const M=Mediabunny,input=new M.Input({source:new M.BlobSource(file),formats:M.ALL_FORMATS});
     try{
@@ -269,6 +274,12 @@ window.openImageStudio=function(state){
     while(engine.networks[width].status==='compiling'&&!cancelled&&!failed())await wait(30);
     if(!cancelled && engine.networks[width].status!=='ready')throw Error('Neural model unavailable.');
   }
+  // Transformer Lite in the live engine, with all the time it needs.
+  async function neuralLite(engine,w,h){
+    engine.liteModel=lite;
+    await engine.prepareLite(w,h);
+  }
+  const pace=()=>light()?{lite:'file'}:{};
   $('pause').onclick=()=>{
     if(gate){gate();gate=null;$('pause').textContent='Pause';}
     else{let open;hold=new Promise(resolve=>open=resolve);gate=open;$('pause').textContent='Continue';report('Paused');}
@@ -300,7 +311,8 @@ window.openImageStudio=function(state){
         engine=await FrameRefineEngine.create(gpu,false,reason=>error=reason);
         const limit=engine.device.limits.maxTextureDimension2D;
         if(Math.max(ow,oh)>limit)throw Error('The graphics card cannot make pictures larger than '+limit+' pixels. Choose a smaller scale.');
-        await neural(engine,level,lost);
+        if(light())await neuralLite(engine,w,h);
+        else await neural(engine,level,lost);
         texture=engine.device.createTexture({size:[w,h],format:'rgba8unorm',
           usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
       }
@@ -323,7 +335,8 @@ window.openImageStudio=function(state){
           if(learnt)made=await withTransformer(engine,flat,ow,oh);
           else{
             engine.device.queue.copyExternalImageToTexture({source:flat},{texture},[w,h]);
-            engine.process({videoWidth:w,videoHeight:h},{level,effort:2,player,ow,oh,upscale:true,interval:40,rate:1,compare:false});
+            engine.process({videoWidth:w,videoHeight:h},{level,effort:2,player,ow,oh,upscale:true,interval:40,rate:1,compare:false,...pace()});
+            engine.flush();
             made=gpu;
           }
           if(!made)return null;
@@ -386,6 +399,23 @@ window.openImageStudio=function(state){
         return;
       }
       engine=await FrameRefineEngine.create(gpu,false,reason=>error=reason);
+      if(light()){
+        await neuralLite(engine,w,h);
+        if(cancelled)return;
+        texture=engine.device.createTexture({size:[w,h],format:'rgba8unorm',
+          usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
+        engine.device.queue.copyExternalImageToTexture({source},{texture},[w,h]);
+        const [result,ctx]=surface(w*factor,h*factor),began=performance.now();
+        engine.process({videoWidth:w,videoHeight:h},{level,player:{view:texture.createView()},ow:w*factor,oh:h*factor,upscale:true,interval:40,rate:1,compare:false,lite:'file'});
+        engine.flush();
+        ctx.drawImage(gpu,0,0);
+        await engine.device.queue.onSubmittedWorkDone();
+        if(error)throw Error(error);
+        output=result;wipe.disabled=false;draw();
+        const spent=performance.now()-began;
+        report(w+' × '+h+' → '+result.width+' × '+result.height+' · Transformer Lite'+(movie?' · the whole video takes about '+clock(spent/1000*movie.duration*movie.fps):''));
+        return;
+      }
       await neural(engine,level,()=>error);
       if(cancelled)return;
       if(level===3 && live)await engine.setResidual(live);

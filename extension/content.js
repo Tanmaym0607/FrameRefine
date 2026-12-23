@@ -48,6 +48,18 @@
   }
   const levels=FrameRefineEngine.modes;
   const modeIndex=FrameRefineEngine.levels;
+  // One copy of Transformer Lite for this page, read when a setting asks for it.
+  let lite;
+  const wish=()=>FrameRefineEngine.liteWish(settings);
+  function loadLite(engine){
+    if(!wish() || engine.liteModel!==undefined)return;
+    engine.liteModel=null;
+    lite??=FrameRefineEngine.lite(async()=>{
+      const text=await chrome.runtime.sendMessage({type:'lite'});
+      return text?Uint8Array.from(atob(text),c=>c.charCodeAt(0)).buffer:null;
+    });
+    lite.then(model=>{engine.liteModel=model;if(session?.engine===engine)session.stillKey=null;});
+  }
 
   function stop() {
     if(session){
@@ -466,24 +478,25 @@
       if(v.mediaKeys || s.source!==v.currentSrc || !position(s)){stop();return;}
       const original=originalPath(v);
       if(original){preserve(v,original);return;}
+      loadLite(engine);
       const level=modeIndex[settings.mode];
-      const key=[v.currentTime,s.ow,s.oh,s.plane,level,settings.preset,settings.upscale,settings.compare,engine.refiner?.hash,engine.networks[level===1?8:16]?.status].join('/');
+      const key=[v.currentTime,s.ow,s.oh,s.plane,level,settings.preset,settings.upscale,settings.compare,wish(),engine.net?.ms,engine.liteNote,engine.refiner?.hash,engine.networks[level===1?8:16]?.status].join('/');
       const split=s.indicator?.next??settings.split;
       if(s.stillKey===key){
         if(s.shownSplit!==split){s.shownSplit=split;engine.setSplit(split);}
-        s.indicator.update(settings,level,null,s.cropX,s.cropY);
+        s.indicator.update(settings,level,null,s.cropX,s.cropY,!!engine.lite);
         return;
       }
       s.stillKey=key;s.shownSplit=split;
       engine.resetHistory();
-      engine.process(v,{upscale:settings.upscale,ow:s.ow,oh:s.oh,plane:s.plane,level,interval:s.interval,rate:1,compare:settings.compare,split});
+      engine.process(v,{upscale:settings.upscale,lite:wish(),ow:s.ow,oh:s.oh,plane:s.plane,level,interval:s.interval,rate:1,compare:settings.compare,split});
       engine.finished().then(()=>{
         if(s.closed || !v.paused || s.stillKey!==key)return;
         if(!s.output)revealSurface(s);
-        s.indicator.update(settings,level,null,s.cropX,s.cropY);
+        s.indicator.update(settings,level,null,s.cropX,s.cropY,!!engine.lite);
         stats={...presentation(s),state:'Paused',reason:settings.upscale===false?'FG on standby':'Enhanced still · '+engine.modelName,mode:settings.upscale===false?'FG':levels[level],
           model:engine.modelName+(s.output?' · Video output':''),adapter:engine.adapter,source:v.videoWidth+' × '+v.videoHeight,
-          output:s.ow+' × '+s.oh,rendered:0,interpolating:false};
+          output:s.ow+' × '+s.oh,rendered:0,interpolating:false,note:engine.liteNote||''};
         report();
       });
     }catch(err){fail(s,err.name==='SecurityError'?'Video access restricted':err.message);}
@@ -621,13 +634,14 @@
           const pace=s.interval*Math.max(1,Math.round(s.steps||1));
           s.lastNumber=m.presentedFrames;
           s.mediaTime=m.mediaTime;
+          loadLite(engine);
           const level=FrameRefineEngine.levelFor(settings.mode,s.limit);
           const rate=FrameRefineEngine.rateFor(settings,s.renderHz,pace);
           if(engine.pending>=2) {
             s.miss++;s.skipped=(s.skipped||0)+1;engine.pressure?.(2);
           } else {
             const start=performance.now(),generation=s.generation;
-            engine.process(v,{upscale:settings.upscale,ow:s.ow,oh:s.oh,plane:s.plane,level,effort:s.effort,interval:pace,fastSource:now<s.fastUntil,rate,dynamic:settings.frames===0,
+            engine.process(v,{upscale:settings.upscale,lite:wish(),ow:s.ow,oh:s.oh,plane:s.plane,level,effort:s.effort,interval:pace,fastSource:now<s.fastUntil,rate,dynamic:settings.frames===0,
               compare:settings.compare,split:s.indicator?.next??settings.split});
             if(s.layout!==engine.allocation){
               s.layout=engine.allocation;s.warm=true;s.ms=0;s.overloaded=s.badDecode=0;
@@ -636,7 +650,7 @@
               if(s.closed || generation!==s.generation)return;
               if(v.paused){still(s);return;}
               if(!s.output)revealSurface(s);
-              s.indicator.update(settings,level,s.rates,s.cropX,s.cropY);
+              s.indicator.update(settings,level,s.rates,s.cropX,s.cropY,!!engine.lite);
               const cost=performance.now()-start;
               s.ms=s.ms?s.ms*.85+cost*.15:cost;
             });
@@ -667,14 +681,14 @@
           stats={...presentation(s),state:'Active',source:v.videoWidth+' × '+v.videoHeight,output:s.ow+' × '+s.oh,
             fps:inputFps,rendered:actual,generated:s.confirmed?added:0,ms:Math.round((s.ms||0)*10)/10,
             mode:settings.upscale===false?'FG':levels[level],model:engine.modelName+(s.output?' · Video output':''),
-            hdr:false,refresh:s.renderHz,adapter:engine.adapter,interpolating:s.confirmed,
+            note:engine.liteNote||'',hdr:false,refresh:s.renderHz,adapter:engine.adapter,interpolating:s.confirmed,
             timing:'real '+((s.count-(s.skipped||0))*1000/duration).toFixed(1)+'/s, not seen by the page '+(s.unseen||0)+', skipped '+(s.skipped||0)+
               ', render '+(s.ms||0).toFixed(1)+' ms, views '+engine.views+', saving '+(engine.relief||0)};
           s.unseen=s.skipped=0;
           report();
           // Only explicit Adaptive mode is allowed to switch reconstruction
           // presets. FG independently skips expired presentation slots.
-          if(settings.upscale===false || settings.mode!=='adaptive'){
+          if(settings.upscale===false || engine.lite || settings.mode!=='adaptive'){
             s.lastStats=now;s.count=s.miss=0;s.warm=false;
             return;
           }

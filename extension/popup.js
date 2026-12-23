@@ -18,8 +18,8 @@
   };
   const descriptions={
     architecture:{
-      adaptive:'Uses the best picture your PC can keep up with, and steps down when the GPU gets busy.',
-      lite:'The small model for live video, taught by your own Transformer. The CNN takes over when it is too slow.',
+      adaptive:'Holds your frame rate first. Uses Transformer Lite when your PC can keep up, and a lighter CNN mode when it cannot.',
+      lite:'The small model for live video, taught by your own Transformer. Gives up some generated frames before it hands over to the CNN.',
       cnn:'The built-in network. You choose the mode, and it stays on it.'
     },
     mode:{
@@ -84,10 +84,11 @@
       if(studio)window.openImageStudio(state);
     }else if(index!==2)$('video').dataset.tab=index?'generation':'quality';
   }
-  // Lite can be chosen once it is trained.
+  // Lite can be chosen when its file is there.
   const option=$('architecture').querySelector('[value=lite]');
-  const offer=()=>{option.disabled=!lite;option.textContent='Transformer Lite'+(lite?'':' · in training');};
+  const offer=()=>{option.disabled=!lite;option.textContent='Transformer Lite'+(lite?'':' · file missing');};
   offer();
+  fetch('models/lite.frl',{cache:'no-store'}).then(r=>{lite=r.ok;offer();if(state)render(state);}).catch(()=>{});
   $('upscalingTab').onclick=()=>tab(0);
   $('generationTab').onclick=()=>tab(1);
   $('settingsTab').onclick=()=>tab(2);
@@ -156,7 +157,7 @@
     }
     if(!s){$('status').textContent='Disconnected';$('info').textContent='Start the desktop app.';return;}
     const fg=s.frames!==1,on=!!s.upscale||fg;
-    // Until Lite is trained, show what really runs.
+    // Without the file, show what really runs.
     const architecture=s.architecture==='transformer' && lite?'lite':s.mode==='adaptive'?'adaptive':'cnn';
     if(s.mode!=='adaptive')fixed=s.mode==='experimental'?'aggressive':s.mode;
     show('modeRow',architecture==='cnn');
@@ -182,10 +183,9 @@
     for(const key of Object.keys(descriptions))if($(key+'Row')?.hidden){$(key+'Help').hidden=true;document.querySelector('[data-info="'+key+'"]').setAttribute('aria-expanded',false);}
     $('generationInfo').textContent=!fg?'Original frame rate':m?.interpolating?'Generating intermediate frames':'Built-in motion interpolation';
     $('qualityNote').textContent=architecture==='cnn'?descriptions.mode[fixed]:descriptions.architecture[architecture];
-    if(desktop && s.upscale && architecture==='lite'){
+    if(s.upscale && architecture!=='cnn'){
       const playing=m?.state==='Active' && !!m.model;
-      $('qualityNote').textContent=m?.note || (!playing?'Lite starts with the next video.':
-        m.model.startsWith('Transformer')?m.model+' is running.':'This video is enhanced by the browser extension, which uses the CNN.');
+      $('qualityNote').textContent=playing && (m.note || m.model.startsWith('Transformer') && 'Transformer Lite is running.') || descriptions.architecture[architecture];
     }
     $('hdrNote').textContent=s.nativeHdr?'HDR videos are upscaled in full screen only.':'HDR videos are left as they are.';
     const active=data.enabled && m?.state==='Active';

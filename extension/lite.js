@@ -2,7 +2,8 @@
 // the training. Inputs are written out by name and outputs run in loops: that
 // starts in seconds and is faster than code with everything written out.
 globalThis.FrameRefineLite = class FrameRefineLite {
-  // Weights are data only: a JSON header and 32-bit floats, as in transformer.js.
+  // Weights are data only: a JSON header and floats, 32-bit in version 1 and
+  // 16-bit in version 2.
   static parse(buffer) {
     const bytes=new Uint8Array(buffer),view=new DataView(buffer);
     if(bytes.length<8 || String.fromCharCode(...bytes.subarray(0,4))!=='FRL1')throw Error('This is not a Transformer Lite file.');
@@ -11,10 +12,10 @@ globalThis.FrameRefineLite = class FrameRefineLite {
     const head=JSON.parse(new TextDecoder().decode(bytes.subarray(8,8+size)));
     const {dim,wide,edge,blocks,look,small,floats}=head;
     const count=(n,a,b)=>Number.isInteger(n) && n>=a && n<=b;
-    if(head.version!==1 || !count(dim,8,64) || dim%4 || !count(wide,16,128) || wide%4 || !count(edge,0,4) || !count(blocks,1,12) ||
-      !Array.isArray(look) || !look.every(i=>count(i,0,blocks-1)) || ![16,32,48,64].includes(small) || 8+size+floats*4!==bytes.length)
+    if(![1,2].includes(head.version) || !count(dim,8,64) || dim%4 || !count(wide,16,128) || wide%4 || !count(edge,0,4) || !count(blocks,1,12) ||
+      !Array.isArray(look) || !look.every(i=>count(i,0,blocks-1)) || ![16,32,48,64].includes(small) || 8+size+floats*(head.version===2?2:4)!==bytes.length)
       throw Error('This Lite file does not match the app version.');
-    const data=new Float32Array(buffer.slice(8+size));
+    const rest=buffer.slice(8+size),data=head.version===2?Float32Array.from(new Uint16Array(rest),FrameRefineLite.whole):new Float32Array(rest);
     if(!data.every(Number.isFinite))throw Error('The Lite file is damaged.');
     const get=(name,...shape)=>{
       const [at,is]=head.tensors[name]||[],n=shape.reduce((a,b)=>a*b,1);
@@ -229,10 +230,54 @@ globalThis.FrameRefineLite = class FrameRefineLite {
       pass.dispatchWorkgroups(...step.size);
     }
   }
+  // Milliseconds of every step on this graphics card, the fastest of a few runs.
+  // Done on an empty picture, one step at a time, so a playing video goes on.
+  async measure(runs=6) {
+    const d=this.device,n=this.steps.length,times=Array(n).fill(Infinity),own=[];
+    const make=()=>{const t=d.createTexture({size:[this.width,this.height],format:'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING});own.push(t);return t.createView();};
+    const feed={pic:make(),old:make(),fit:make()},clock=!!d.features?.has('timestamp-query');
+    let set,from,to;
+    if(clock){
+      set=d.createQuerySet({type:'timestamp',count:2*n});
+      from=d.createBuffer({size:16*n,usage:GPUBufferUsage.QUERY_RESOLVE|GPUBufferUsage.COPY_SRC});
+      to=d.createBuffer({size:16*n,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+      own.push(set,from,to);
+    }
+    try{
+      let limit=Infinity;
+      for(let run=0;run<runs && !this.closed && performance.now()<limit;run++){
+        for(let i=0;i<n && !this.closed;i++){
+          const encoder=d.createCommandEncoder({label:'Lite test'});
+          const pass=encoder.beginComputePass(clock?{timestampWrites:{querySet:set,beginningOfPassWriteIndex:2*i,endOfPassWriteIndex:2*i+1}}:undefined);
+          this.record(pass,feed,i,i+1);pass.end();
+          if(clock && i===n-1){encoder.resolveQuerySet(set,0,2*n,from,0);encoder.copyBufferToBuffer(from,0,to,0,16*n);}
+          const start=performance.now();
+          d.queue.submit([encoder.finish()]);
+          await d.queue.onSubmittedWorkDone();
+          // The first run also loads the shaders.
+          if(!clock && run)times[i]=Math.min(times[i],performance.now()-start);
+        }
+        if(clock && !this.closed){
+          await to.mapAsync(GPUMapMode.READ);
+          const t=new BigUint64Array(to.getMappedRange());
+          for(let i=0;i<n;i++)if(run && t[2*i+1]>=t[2*i])times[i]=Math.min(times[i],Number(t[2*i+1]-t[2*i])/1e6);
+          to.unmap();
+        }
+        // Two runs are enough on a card that is far too slow anyway.
+        if(run)limit=Math.min(limit,performance.now()+500);
+      }
+    }finally{for(const o of own)o.destroy();}
+    if(this.closed)throw Error('Closed');
+    return times.map(t=>Number.isFinite(t)?Math.max(t,.02):1);
+  }
   destroy() {
     this.closed=true;
     for(const t of this.textures)t.destroy();
     for(const b of this.buffers)b.destroy();
+  }
+  static whole(bits) {
+    const sign=bits&0x8000?-1:1,e=bits>>>10&31,m=bits&1023;
+    return sign*(e===31?(m?NaN:Infinity):e?2**(e-15)*(1+m/1024):2**-14*m/1024);
   }
   static half(value) {
     const c=FrameRefineLite.cell??={f:new Float32Array(1)};c.u??=new Uint32Array(c.f.buffer);c.f[0]=value;

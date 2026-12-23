@@ -36,3 +36,5 @@ candidate-model.json
 .env*
 *.pem
 *.pfx
+# Trained by Tanmay on his own PC. Not published until he says so.
+*.frl

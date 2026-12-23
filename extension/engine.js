@@ -28,7 +28,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
 
   get modelName() {
     if(this.fgOnly)return 'Original picture';
-    if(this.transforming)return 'Transformer '+this.transforming.title;
+    if(this.lite)return 'Transformer Lite';
     if(!this.model)return this.modelStatus==='compiling'?'Loading AI':this.refined?'Spatial + residual':'Spatial';
     return 'FSRCNNX '+this.model+(this.refined?' + residual':'')+(this.views>1?' · '+this.views+' views'+(this.cascade?' + 4×':''):'');
   }
@@ -52,17 +52,26 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     return 1+extra;
   }
 
+  // The trained weights of Transformer Lite, or null. The same file for the
+  // overlay, the dashboard and the extension.
+  static async lite(read=()=>fetch('models/lite.frl').then(r=>r.ok?r.arrayBuffer():null)) {
+    try{const data=await read();return data?FrameRefineLite.parse(data):null;}
+    catch(e){console.warn('Transformer Lite',e.message);return null;}
+  }
+  // Transformer Lite is one version without modes. Adaptive uses it as well, but
+  // holds the frame rate first.
+  static liteWish(settings) {
+    return settings.upscale===false || settings.mode!=='adaptive'?null:settings.architecture==='transformer'?'first':'auto';
+  }
+
   static async create(canvas, hdr, fault) {
     if (!navigator.gpu) throw Error('WebGPU unavailable');
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter || adapter.info?.isFallbackAdapter) throw Error('Hardware WebGPU unavailable');
     // Half precision needs half the registers, and twice the speed on AMD.
-    const half=['shader-f16'].filter(name=>adapter.features?.has(name));
-    // The transformer keeps every pixel's features in a few large buffers.
-    const requiredLimits={};
-    for(const name of ['maxStorageBufferBindingSize','maxBufferSize'])
-      if(adapter.limits?.[name])requiredLimits[name]=Math.min(adapter.limits[name],2**30);
-    const device = await adapter.requestDevice({requiredFeatures:half,requiredLimits});
+    // Timestamps say how long each part of Transformer Lite takes.
+    const requiredFeatures=['shader-f16','timestamp-query'].filter(name=>adapter.features?.has(name));
+    const device = await adapter.requestDevice({requiredFeatures});
     const engine = new this(device, fault);
     engine.adapter = adapter.info?.vendor || 'GPU';
     try {
@@ -81,6 +90,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.networks = {};
     this.groups = new Map();
     this.pipelines = {};
+    this.refused = {};
     this.resetHistory();
     device.lost.then(() => {if (!this.closed) fault('GPU disconnected');});
     device.onuncapturederror = e => {
@@ -186,95 +196,91 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     });
   }
 
-  // ---- Transformer ----------------------------------------------------------
-  // Takes the place of the CNN's prediction when it is chosen, trained and fast
-  // enough for this video. Until then, and otherwise, the CNN keeps running.
-  // choice: {id, title, model} or null.
-  useTransformer(choice) {
-    if(this.choice?.id===choice?.id)return;
-    this.choice=choice;
-    this.dropTransformer();
-    this.trials={};
-  }
-  dropTransformer(note='') {
-    this.transformer?.net?.destroy();
-    this.transformer=null;
-    this.transformerNote=note;
-  }
-  // The transformer for this picture, or null.
-  transformerFor(w,h,interval,rate) {
-    const {choice}=this;
-    if(!choice)return null;
-    // A generated frame waits while a real one is being made.
-    const budget=.7*interval/(rate>1.05?1.6:1);
-    const key=w+'x'+h;
-    if(this.transformer?.key!==key){
-      this.dropTransformer(this.trials[key]||'');
-      if(!this.trials[key])this.tryTransformer(choice,key,w,h);
+  // ---- Transformer Lite -------------------------------------------------------
+  // Takes the place of the CNN once it is ready and as long as it is fast enough
+  // for this video. Until then, and otherwise, the CNN keeps running.
+  // opts.lite: 'first' gives up generated frames before Lite, 'auto' the other way
+  // round, 'file' has all the time it needs, anything else is the CNN.
+  liteFor(w,h,{lite:wish,interval,rate,ow,oh}) {
+    const model=this.liteModel,key=w+'x'+h;
+    if(!model || !wish){this.dropLite();return null;}
+    this.wish=wish;
+    const refused=this.refused[key];
+    if(refused && performance.now()<refused.until){this.liteNote=refused.note;return null;}
+    if(this.net?.key!==key){
+      this.dropLite();
+      if(!this.device.features?.has('shader-f16')){this.liteNote='Transformer Lite needs a newer graphics card, so the CNN is used.';return null;}
+      if(wish!=='file' && w*h>1920*1088){this.liteNote='Transformer Lite works on videos up to 1080p. This one is larger, so the CNN is used.';return null;}
+      this.prepareLite(w,h).catch(()=>{});
       return null;
     }
-    const t=this.transformer;
-    if(t.ms===undefined)return null;
-    // The rate settles after a moment. Leave some room before changing again.
-    t.fits=t.ms<budget*(t.fits?1.25:1);
-    if(t.fits){this.transformerNote='';return t;}
-    this.transformerNote=this.tooSlow(t.ms,budget);
-    // Hopeless. Give the memory back.
-    if(t.ms>3*budget){this.trials[key]=this.transformerNote;this.dropTransformer(this.transformerNote);}
-    return null;
+    const {net}=this;
+    if(!net.ms)return null;
+    if(wish==='file'){net.pieces??=this.cutLite(net,Infinity);return net;}
+    // What the rest of a real frame and the generated ones leave.
+    const busy=rate>1.05,room=interval*(busy?.66:.8)-.8-.7*ow*oh/2e6;
+    // The test ran on an idle card, which is slower. The real video decides.
+    if(net.ms>room*(wish==='first' && busy?1.6:1.25)){
+      this.refuseLite('Transformer Lite needs about '+net.ms.toFixed(1)+' ms per frame here. This video leaves '+Math.max(1,room).toFixed(1)+' ms, so the CNN is used.',20000);
+      return null;
+    }
+    this.liteNote='';
+    if(net.cut!==busy){net.cut=busy;net.pieces=this.cutLite(net,busy?2:4);}
+    return net;
   }
-  // It fitted in the test but not next to everything else.
-  refuseTransformer(ms,interval) {
-    const {key}=this.transformer||{};
-    if(!key)return;
-    this.trials[key]=this.tooSlow(ms,.7*interval);
-    this.dropTransformer(this.trials[key]);
+  dropLite() {
+    if(this.net){
+      // Its last picture may still be needed until the next one is planned.
+      if(this.lite){this.release();this.allocation='';this.lite=null;}
+      this.net.destroy();this.net=null;
+    }
+    this.liteNote='';
   }
-  tooSlow(ms,budget) {
-    return 'The '+this.choice.title+' transformer needs about '+Math.round(ms)+' ms per frame here. This video leaves '+Math.max(1,Math.round(budget))+' ms, so the CNN is used.';
+  refuseLite(note,pause=300000) {
+    if(!this.net)return;
+    const {key}=this.net;
+    this.dropLite();
+    this.refused[key]={note,until:performance.now()+pause};
+    this.liteNote=note;
   }
-  async tryTransformer(choice,key,w,h) {
-    const T=globalThis.FrameRefineTransformer,d=this.device,{model}=choice;
-    const own=this.transformer={key,title:choice.title};
-    const current=()=>!this.closed && this.transformer===own;
-    const refuse=note=>{if(current()){this.trials[key]=note;this.dropTransformer(note);}};
-    this.transformerNote='Preparing the '+choice.title+' transformer…';
-    const half=!!d.features?.has('shader-f16'),need=T.memory(model,w,h,half);
-    // Far beyond any GPU of today. Do not even stop the picture to find out.
-    if(need>(d.limits.maxStorageBufferBindingSize||2**27) || w*h*model.head.floats>6e11)
-      return refuse('This video is too large for the '+choice.title+' transformer, so the CNN is used.');
-    const test=[];
+  async prepareLite(w,h) {
+    const net=this.net=new FrameRefineLite(this.device,this.liteModel,w,h);
+    net.key=w+'x'+h;
+    this.liteNote='Preparing Transformer Lite…';
     try{
-      own.net=new T(d,model,{width:w,height:h,hdr:this.hdr});
-      await own.net.prepare();
-      if(!current()){own.net.destroy();return;}
-      // Time it on an empty picture, in short pieces between the video frames.
-      const make=()=>{const t=d.createTexture({size:[w,h],format:'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING});test.push(t);return t.createView();};
-      own.net.connect(make(),make());
-      const steps=own.net.steps.length+2;
-      let best=Infinity;
-      for(let run=0;run<3 && best>2;run++){
-        let sum=0;
-        for(let i=0;i<steps && current();i+=6){
-          await d.queue.onSubmittedWorkDone();
-          const encoder=d.createCommandEncoder(),pass=encoder.beginComputePass();
-          own.net.record(pass,i,i+6);pass.end();
-          const start=performance.now();
-          d.queue.submit([encoder.finish()]);
-          await d.queue.onSubmittedWorkDone();
-          sum+=performance.now()-start;
-        }
-        // The first run also loads the shaders. A very slow one is enough.
-        if(run || sum>400)best=Math.min(best,sum);
-        if(sum>400)break;
-      }
-      if(!current())return;
-      own.net.connected=null;
-      own.ms=best;
+      const {liteCarry,liteShow}=FrameRefineShaders;
+      await Promise.all([net.prepare(),...Object.entries({liteCarry,liteShow}).map(async([name,code])=>{this.pipelines[name]??=await this.compile(code,name);})]);
+      net.times=await net.measure();
+      net.ms=net.times.reduce((a,b)=>a+b);
+      net.output={id:this.ids=(this.ids||0)+1,view:net.result.createView()};
+      if(this.net===net)this.liteNote='';
+      return net;
     }catch(e){
-      console.warn('Transformer',e.message);
-      refuse('The '+choice.title+' transformer could not start, so the CNN is used.');
-    }finally{for(const t of test)t.destroy();}
+      if(this.net!==net)throw e;
+      console.warn('Transformer Lite',e.message);
+      this.refuseLite('Transformer Lite could not start, so the CNN is used.',Infinity);
+      throw e;
+    }
+  }
+  // Pieces of a few milliseconds. The first one also moves the last result.
+  cutLite(net,limit) {
+    const pieces=[];
+    let from=0,used=1;
+    net.times.forEach((ms,i)=>{
+      used+=ms;
+      const next=net.times[i+1];
+      if(next!==undefined && used+next<=limit)return;
+      const start=from,end=from=i+1;used=0;
+      pieces.push(pass=>{
+        if(!start)this.carry(pass);
+        net.record(pass,{pic:this.raw.view,old:this.carried.view,fit:this.fit.view},start,end);
+      });
+    });
+    return pieces;
+  }
+  carry(pass) {
+    // At this point the new vectors wait behind the ones on the screen.
+    this.step(pass,'liteCarry',[this.raw,this.rawOld,this.net.output,this.motion.prior],[this.carried,this.fit]);
   }
 
   texture(width,height,format='rgba16float') {
@@ -313,15 +319,15 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
 
   destroy() {
     this.closed=true;
-    this.dropTransformer();
+    this.net?.destroy();
     this.release();
     this.context?.unconfigure();
     this.device.destroy();
   }
 
-  allocate(w,h,ow,oh,model,views=1,cascade=false,aggressive=false,trial=false,full=null,restore=null,transformer=null) {
-    this.refined=!transformer && (trial || (aggressive && !!model)) && !!this.refiner;
-    const key=[w,h,ow,oh,model,views,+cascade,+aggressive,+this.fgOnly,+trial,this.refined?this.refiner.hash:'',full,restore?.key,+!!transformer].join('/');
+  allocate(w,h,ow,oh,model,views=1,cascade=false,aggressive=false,trial=false,full=null,restore=null,lite=null) {
+    this.refined=!lite && (trial || (aggressive && !!model)) && !!this.refiner;
+    const key=[w,h,ow,oh,model,views,+cascade,+aggressive,+this.fgOnly,+trial,this.refined?this.refiner.hash:'',full,restore?.key,+!!lite].join('/');
     if (this.allocation===key) return;
     this.release();
     this.allocation=key;
@@ -337,6 +343,19 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       return;
     }
     this.raw=this.texture(w,h);
+    if(lite){
+      // The frame before this one, the last result moved to this one, and how
+      // well it fits. Lite steadies the picture itself, so nothing else is kept.
+      this.rawOld=this.texture(w,h);
+      this.carried=this.texture(w,h);
+      this.fit=this.texture(w,h);
+      this.full=full?this.texture(...full):null;
+      this.fresh=this.texture(ow,oh);
+      this.current=this.texture(ow,oh);
+      this.restore=restore?this.planRestore(restore,...full):null;
+      this.views=1;this.cascade=false;
+      return;
+    }
     this.base=this.texture(w,h);
     this.full=full?this.texture(...full):null;
     this.fresh=this.texture(ow,oh);
@@ -354,8 +373,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.passes.push({name:'edges',pipeline:this.pipelines[aggressive?'edgesFull':'edges'],inputs:[this.base],outputs});
     this.edges=aggressive?outputs:[outputs[0],outputs[1],outputs[0],outputs[1]];
     const pool=[];
-    this.prediction=transformer?this.texture(w,h):this.planNetwork(this.base,model,pool);
-    if(!model && trial && !transformer){
+    this.prediction=this.planNetwork(this.base,model,pool);
+    if(!model && trial){
       this.prediction=this.texture(w,h);
       this.passes.push({pipeline:this.pipelines.spatial,inputs:[this.base],output:this.prediction});
     }
@@ -501,11 +520,11 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const desired=!this.fgOnly && level>0 && (scale>1.001 || (opts.player && !opts.nativeFit)) ? (level>=2?16:8) : 0;
     this.prepareModel(desired,level>=3);
     const network=this.networks[desired];
-    // Both predict the same thing, and everything around them stays the same.
-    const transformer=!this.fgOnly && (scale>1.001 || opts.player && !opts.nativeFit)?this.transformerFor(w,h,interval,rate):null;
-    this.transforming=transformer;
-    const model=!transformer && network?.stages && network.status!=='failed' ? desired : 0;
-    const aggressive=!this.fgOnly && level>=3;
+    if(this.tired){this.tired=false;this.refuseLite('Your PC could not keep up with Transformer Lite in this video, so the CNN is used.');}
+    const lite=!this.fgOnly && (scale>1.001 || opts.player && !opts.nativeFit)?this.liteFor(w,h,opts):null;
+    this.lite=lite;
+    const model=!lite && network?.stages && network.status!=='failed' ? desired : 0;
+    const aggressive=!this.fgOnly && !lite && level>=3;
     const effort=opts.effort??2;
     // Keep the full 16-channel network and temporal/detail passes at HD.
     // At high input rates a second mirrored evaluation can exceed the
@@ -517,29 +536,25 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     // Keep the captured pixels for the original side of a comparison.
     const restore=this.fgOnly?null:opts.restore;
     const full=restore || compare && !this.fgOnly && opts.captured?.[0]>w?opts.captured:null;
-    this.allocate(w,h,ow,oh,model,views,cascade,aggressive,!!opts.trial && !this.fgOnly,full,restore,transformer);
-    if(transformer && transformer.net.connected!==this.prediction){
-      transformer.net.connected=this.prediction;
-      transformer.net.connect(this.raw.view,this.prediction.view);
-    }
+    this.allocate(w,h,ow,oh,model,views,cascade,aggressive,!!opts.trial && !this.fgOnly,full,restore,lite);
     const [width,height]=opts.plane||[ow,oh];
     const resized=this.canvas.width!==width || this.canvas.height!==height;
     if (this.canvas.width!==width) this.canvas.width=width;
     if (this.canvas.height!==height) this.canvas.height=height;
     const d=this.device;
     const external=opts.player || d.importExternalTexture({source:video,colorSpace:this.hdr?'display-p3':'srgb'});
-    const temporal=level===0?0:level===1?.19:aggressive?.26:.24;
-    const sharpness=level===0?.26:level===1?.32:aggressive?(model||transformer?.57:.72):.64;
+    const temporal=lite || level===0?0:level===1?.19:aggressive?.26:.24;
+    const sharpness=level===0?.26:level===1?.32:aggressive?(model?.57:.72):.64;
     const cleanup=(h<=360?.65:h<=720?.4:.23)*(level===0?.7:aggressive?.38:level===2?.81:1);
     // The first frame only fills the motion pictures.
     const wants=this.allowed(rate)>1.05;
-    if(rate>1.05)this.prepareMotion(width,height);
+    if(rate>1.05 || lite)this.prepareMotion(width,height,!!lite);
     const generation=wants && this.primed;
     // Real frames use the same vectors however many frames are generated, so
     // that saving under load never changes them.
-    const steady=!this.fgOnly && temporal>0 && rate>1.05;
-    this.values.set([ow,oh,+this.history,sharpness,cleanup,temporal,+this.hdr,
-      generation?0:1,compare?(opts.split??50)/100:0,+(!!model || this.refined || !!transformer),+(level>=2),+this.priorMotion,opts.white || 1,+aggressive,+cascade,
+    const steady=!!lite || !this.fgOnly && temporal>0 && rate>1.05;
+    this.values.set([ow,oh,+(this.history && (!lite || this.measured)),sharpness,cleanup,temporal,+this.hdr,
+      generation?0:1,compare?(opts.split??50)/100:0,+(!!model || this.refined || !!lite),+(level>=2),+this.priorMotion,opts.white || 1,+aggressive,+cascade,
       +(width!==ow || height!==oh)]);
     d.queue.writeBuffer(this.uniform,0,this.values);
     // Everything after the prediction. It changes what is on the screen.
@@ -555,26 +570,27 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       this.run(enc,opts.player?opts.player.packed?unpack:'playerKeep':'keep',[external],this.current);
       if(wants)this.measure(enc,this.current);
     }else{
-      if(this.lite){
-        // The original side of a comparison stays on the screen meanwhile.
-        for(const name of ['raw','full'])if(this[name] && this.visible===this[name]){
-          const {width:w,height:h}=this[name];
-          this.spare[name]??=this.texture(w,h);
-          [this[name],this.spare[name]]=[this.spare[name],this[name]];
+      if(lite){
+        // What is on the screen stays there until the last piece.
+        [this.raw,this.rawOld]=[this.rawOld,this.raw];
+        if(this.full && this.visible===this.full){
+          const {width,height}=this.full;
+          this.spare.full??=this.texture(width,height);
+          [this.full,this.spare.full]=[this.spare.full,this.full];
         }
       }
       if(this.restore)this.recover(enc,external);
       else this.run(enc,opts.player?unpack:'decode',[external],this.raw);
       if(this.full)this.run(enc,unpack,[external],this.full);
-    this.run(enc,'clean',[this.raw],this.base);
-    for (const step of this.passes) this.runNetworkPass(enc,step);
-    transformer?.net.record(enc);
-    if(this.lite && !transformer){
-      // Lite needs longer than one refresh of a fast display. In one go the
-      // generated frames would wait for it, so it goes in short pieces.
-      this.stage(encoder,enc,rest);
-      return;
-    }
+      if(lite){
+        // Lite needs longer than one refresh of a fast display. In one go the
+        // generated frames would wait for it, so it goes in short pieces.
+        this.measure(enc,this.raw,true);
+        this.stage(encoder,enc,rest);
+        return;
+      }
+      this.run(enc,'clean',[this.raw],this.base);
+      for(const step of this.passes)this.runNetworkPass(enc,step);
     }
     rest(encoder,enc);
   }
@@ -587,7 +603,13 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       d.queue.writeBuffer(this.uniform,0,this.values);
     }
     this.visible=this.full||this.raw||this.current;
-    if(!this.fgOnly){
+    if(this.lite){
+      this.step(enc,'liteShow',[this.raw,this.net.output],[this.restore?.inner||this.fresh]);
+      if(this.restore)this.pass(enc,'compose',[this.restore.inner.view,this.full.view,this.raw.view,this.restore.box,this.restore.exact],this.fresh);
+      [this.current,this.fresh]=[this.fresh,this.current];
+      this.motion.turn();
+      this.priorMotion=this.priorSmall=false;
+    }else if(!this.fgOnly){
     this.run(enc,'reconstruct',[this.base,this.prediction,this.highPass,...this.edges],this.restore?.inner||this.fresh);
     if(this.restore)this.pass(enc,'compose',[this.restore.inner.view,this.full.view,this.raw.view,this.restore.box,this.restore.exact],this.fresh);
     [this.older,this.old,this.current]=[this.old,this.current,this.older];
@@ -692,6 +714,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   // Called after every real frame with the share of its interval that passed
   // until the GPU was done, and by the players when a real frame was lost.
   pressure(share) {
+    // Nothing waits for a file.
+    if(this.lite && this.wish==='file')return;
     const now=performance.now();
     this.relief??=0;
     // Compiling shaders and filling caches is not a slow GPU.
@@ -700,6 +724,12 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.strain=share>1?(this.strain||0)+1:Math.max(0,(this.strain||0)-.25);
     if(share>.75)this.calm=now;
     if(this.strain>=5 && now-(this.changed||0)>700){
+      if(this.lite && (this.wish==='auto' || this.relief>=3 || !this.primed)){
+        this.strain=0;this.changed=now;
+        // Not now: this frame is not finished yet.
+        this.tired=true;
+        return;
+      }
       // Going back up failed. Wait longer before the next attempt. The first
       // seconds do not count: the page and other programs still load then.
       if(now-this.settled>10000 && this.raised && now-this.raised<4000)this.patience=Math.min(24000,(this.patience||1500)*2);
@@ -710,10 +740,10 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     }
   }
 
-  prepareMotion(width,height) {
+  prepareMotion(width,height,later=false) {
     if(this.motion?.key===width+'x'+height)return;
     this.releaseMotion();
-    this.planMotion(width,height);
+    this.planMotion(width,height,later);
     this.measured=this.primed=false;
   }
   releaseMotion() {
@@ -723,7 +753,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.resources=this.resources.filter(t=>!own.includes(t));
     this.groups.clear();
   }
-  planMotion(width,height) {
+  // later: with a second set, for vectors that are measured long before they show.
+  planMotion(width,height,later) {
     const first=this.resources.length;
     const {width:w,height:h}=this.fgOnly?this.current:this.fresh;
     const ratio=Math.max(1,Math.round(Math.sqrt(w*h/230400)));
@@ -732,13 +763,17 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     for(;;){
       const grid=size.map(n=>Math.ceil(n/4));
       plan.levels.push({now:this.texture(...size),before:this.texture(...size),
-        forward:this.texture(...grid),back:this.texture(...grid)});
+        forward:this.texture(...grid),back:this.texture(...grid),next:later?this.texture(...size):null});
       if(Math.max(...size)<=48)break;
       size=size.map(n=>Math.ceil(n/2));
     }
     const grid=plan.levels[0].forward;
     for(const name of ['flow','prior','inverse','moment'])plan[name]=this.texture(grid.width,grid.height);
     plan.cut=this.texture(1,1);
+    if(later){
+      plan.inverseNext=this.texture(grid.width,grid.height);
+      plan.cutNext=this.texture(1,1);
+    }
     // Without contrast or fitting to add, the frame itself is what is shown.
     if(!this.fgOnly){
       plan.ready=this.texture(width,height,this.compact);
@@ -755,25 +790,42 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
 
   // Motion between the previous and this real frame, in both directions.
   // Records into the open compute pass of the frame.
-  measure(pass,picture) {
+  // later: leave everything on the screen alone. turn() shows the new vectors.
+  measure(pass,picture,later=false) {
     const plan=this.motion,{levels}=plan;
-    for(const [i,level] of levels.entries()){
-      [level.now,level.before]=[level.before,level.now];
-      this.step(pass,i?'fgHalf':'fgSmall',[i?levels[i-1].now:picture],[level.now]);
-    }
-    if(this.measured){
-      [plan.flow,plan.prior]=[plan.prior,plan.flow];
+    const turn=()=>{
+      for(const level of levels){
+        if(later)[level.before,level.now,level.next]=[level.now,level.next,level.before];
+        else [level.now,level.before]=[level.before,level.now];
+      }
+    };
+    if(!later)turn();
+    const pictures=level=>later?[level.next,level.now]:[level.now,level.before];
+    for(const [i,level] of levels.entries())
+      this.step(pass,i?'fgHalf':'fgSmall',[i?pictures(levels[i-1])[0]:picture],[pictures(level)[0]]);
+    const known=this.measured;
+    if(known){
       const finest=this.fgOnly && this.relief>=1?1:0;
       let coarse;
       for(let i=levels.length-1;i>=finest;i--){
-        const {now,before,forward,back}=levels[i];
-        this.step(pass,coarse?i?'fgMid':'fgLast':'fgTop',coarse?[now,before,coarse.forward,coarse.back]:[now,before],[forward,back]);
+        const {forward,back}=levels[i],pair=pictures(levels[i]);
+        this.step(pass,coarse?i?'fgMid':'fgLast':'fgTop',coarse?[...pair,coarse.forward,coarse.back]:pair,[forward,back]);
         coarse=levels[i];
       }
-      const middle=levels[Math.max(finest,levels.length-3)];
-      this.step(pass,'fgCut',[middle.forward,middle.now,middle.before],[plan.cut]);
-      this.step(pass,'fgTidy',[coarse.forward,coarse.back,levels[0].now,levels[0].before,plan.cut],[plan.flow,plan.inverse]);
+      const middle=levels[Math.max(finest,levels.length-3)],cut=later?plan.cutNext:plan.cut;
+      this.step(pass,'fgCut',[middle.forward,...pictures(middle)],[cut]);
+      this.step(pass,'fgTidy',[coarse.forward,coarse.back,...pictures(levels[0]),cut],[plan.prior,later?plan.inverseNext:plan.inverse]);
     }
+    const vectors=()=>{
+      if(!known)return;
+      [plan.flow,plan.prior]=[plan.prior,plan.flow];
+      if(later){
+        [plan.inverse,plan.inverseNext]=[plan.inverseNext,plan.inverse];
+        [plan.cut,plan.cutNext]=[plan.cutNext,plan.cut];
+      }
+    };
+    if(later)plan.turn=()=>{turn();vectors();};
+    else vectors();
   }
   finish(pass) {
     if(this.fgOnly)return;

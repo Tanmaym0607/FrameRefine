@@ -982,6 +982,75 @@ globalThis.FrameRefineShaders = (() => {
       return vec3f(onlyB,1.,.01*offB);
     }
   `);
+  // ---- Transformer Lite ------------------------------------------------------
+  // Four numbers of a pixel are its 2 x 2 brightnesses, row by row.
+  const lattice=`
+    // Four by four values of the doubled picture from a on, as rows.
+    fn lattice(t:texture_2d<f32>,a:vec2i,end:vec2i)->array<vec4f,4>{
+      var rows:array<vec4f,4>;
+      for(var y=0;y<4;y++){
+        let gy=clamp(a.y+y,0,2*end.y+1);let cy=gy>>1u;let low=(gy&1)==1;
+        for(var x=0;x<4;x++){
+          let gx=clamp(a.x+x,0,2*end.x+1);
+          rows[y][x]=textureLoad(t,vec2i(gx>>1u,cy),0)[(gx&1)+select(0,2,low)];
+        }
+      }
+      return rows;
+    }`;
+  // The last result moved to this frame, and how far Lite may trust it. The same
+  // as carry() and fit() of the training.
+  const liteCarry=small(['now','before','last','flow'],['old','fit'],`
+    let n=vec2f(dim);let end=vec2i(dim)-1;
+    let v=sampleAt(flow,uv).xy*u.history;
+    var off=0.;
+    for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
+      let at=uv+vec2f(f32(x),f32(y))/n;
+      off+=abs(read(now,p+vec2i(x,y)).a-sampleAt(before,at+v).a);
+    }}
+    off/=9.*.06;
+    let seen=all(uv+v>=vec2f(0.)) && all(uv+v<=vec2f(1.));
+    let start=vec2f(p*2)+v*n*2.;let a=vec2i(floor(start));let t=start-floor(start);
+    let r=cells(last,a,end);
+    let top=mix(r[0].xy,r[0].yz,t.x);let mid=mix(r[1].xy,r[1].yz,t.x);let low=mix(r[2].xy,r[2].yz,t.x);
+    textureStore(old,p,vec4f(mix(top,mid,t.y),mix(mid,low,t.y)));
+    textureStore(fit,p,vec4f(select(0.,exp(-off*off),seen)*u.history,0.,0.,1.));
+  `,`
+    // Three by three values. They lie in four texels.
+    fn cells(t:texture_2d<f32>,a:vec2i,end:vec2i)->array<vec3f,3>{
+      let q=a>>vec2u(1);let odd=a&vec2i(1);
+      let k=textureLoad(t,clamp(q,vec2i(0),end),0);let l=textureLoad(t,clamp(q+vec2i(1,0),vec2i(0),end),0);
+      let m=textureLoad(t,clamp(q+vec2i(0,1),vec2i(0),end),0);let o=textureLoad(t,clamp(q+vec2i(1,1),vec2i(0),end),0);
+      let rows=array<vec4f,4>(vec4f(k.xy,l.xy),vec4f(k.zw,l.zw),vec4f(m.xy,o.xy),vec4f(m.zw,o.zw));
+      var r:array<vec3f,3>;
+      for(var i=0;i<3;i++){let w=rows[i+odd.y];r[i]=select(w.xyz,w.yzw,odd.x==1);}
+      return r;
+    }`);
+  // The result at the size of the player, with the color of the frame.
+  const liteShow=small(['base','made'],['dest'],`
+    let n=vec2f(textureDimensions(base));let end=vec2i(n)-1;
+    var y:f32;
+    if(all(dim==2*vec2u(n))){let v=textureLoad(made,p/2,0);y=v[(p.x&1)+2*(p.y&1)];}
+    else{
+      // Bounded cubic filter, as for the CNN.
+      let at=uv*n*2.-.5;let a=vec2i(floor(at));let f=at-floor(at);
+      let v=lattice(made,a-1,end);
+      let flat=mix(mix(v[1].y,v[1].z,f.x),mix(v[2].y,v[2].z,f.x),f.y);
+      y=flat+clamp(catmull(vec4f(catmull(v[0],f.x),catmull(v[1],f.x),catmull(v[2],f.x),catmull(v[3],f.x)),f.y)-flat,-.03,.03);
+    }
+    // Color comes from places of the same brightness, not across an edge.
+    let k=vec3f(.2126,.7152,.0722);let d=.8/n;
+    var sum=vec3f(0.);var total=0.;
+    for(var i=0;i<5;i++){
+      let c=sampleAt(base,uv+vec2f(vec2i(i&1,i>>1)*2-1)*d*f32(i<4)).rgb;
+      let l=dot(c,k);let e=(l-y)*14.;let w=1./(1.+e*e);
+      sum+=w*(c-l);total+=w;
+    }
+    let rgb=y+sum/total;
+    textureStore(dest,p,vec4f(rgb,luma(rgb)));
+  `,lattice+`
+    fn catmull(v:vec4f,t:f32)->f32{
+      return v.y+.5*t*(v.z-v.x+t*(2.*v.x-5.*v.y+4.*v.z-v.w+t*(3.*(v.y-v.z)+v.w-v.x)));
+    }`);
   // The picture as it reaches the screen, stored once per real frame: fitted to
   // the player and with display-scale contrast. Generated frames reuse it.
   const fgFinish=format=>small(['current'],['dest'],`
@@ -1058,6 +1127,6 @@ globalThis.FrameRefineShaders = (() => {
     }
     return shaders;
   }
-  return {residual,decode,playerDecode,playerPacked,restoreY:undo(true),restoreX:undo(false),compose,clean,network,stages,ensemble,edges:edges(false),edgesFull:edges(true),reconstruct,motion,history,stabilize,present,
+  return {residual,decode,playerDecode,playerPacked,restoreY:undo(true),restoreX:undo(false),compose,clean,network,stages,ensemble,edges:edges(false),edgesFull:edges(true),reconstruct,motion,history,stabilize,present,liteCarry,liteShow,
     frameGen:{fgSmall,fgHalf,fgTop:search('top'),fgMid:search('mid'),fgLast:search('last'),fgCut,fgTidy,fgMoment},fgFinish,fgShow};
 })();

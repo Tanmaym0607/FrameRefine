@@ -141,6 +141,18 @@ function update() {
   if(host) send(host,{type:'report',score:best,stats:clients.get(primary)?.stats || null,
     bounds:clients.get(primary)?.bounds || null});
 }
+// Pages cannot read the files of the extension, and should not. Messages carry
+// text, so the weights of Transformer Lite travel as base64.
+chrome.runtime.onMessage.addListener((message,sender,reply)=>{
+  if(message?.type!=='lite' || sender.id!==chrome.runtime.id)return;
+  fetch(chrome.runtime.getURL('models/lite.frl')).then(async r=>{
+    const bytes=new Uint8Array(await r.arrayBuffer());
+    let text='';
+    for(let i=0;i<bytes.length;i+=8192)text+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    reply(btoa(text));
+  }).catch(()=>reply(null));
+  return true;
+});
 chrome.runtime.onConnect.addListener(port=>{
   if(port.name==='popup' && port.sender.url===chrome.runtime.getURL('popup.html')){
     popups.add(port);

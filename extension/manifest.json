@@ -13,6 +13,6 @@
     "matches":["https://*/*","http://*/*","file:///*"],
     "all_frames":true,
     "match_origin_as_fallback":true,
-    "js":["models.js","shaders.js","engine.js","indicator.js","content.js"]
+    "js":["models.js","shaders.js","lite.js","engine.js","indicator.js","content.js"]
   }]
 }
