@@ -379,7 +379,6 @@ sealed class PlayerOverlay:Form
     // Every area gets a fresh page in the same renderer. Messages from the page
     // before it carry another address and are ignored.
     int round;
-    string Address=>round==0?Url:Url+"?"+round;
     long movedAt,parkedAt;
     // The video is gone for now. Hidden, without a capture.
     public bool Parked {get;private set;}
@@ -424,7 +423,14 @@ sealed class PlayerOverlay:Form
         round++;
         // A paused video draws once. That one is enough after a moment.
         movedAt=heldAt=Environment.TickCount64;
-        view.CoreWebView2.Navigate(Address);
+        // The page stays, with its compiled shaders. Loading it anew cost two to
+        // three seconds of lost frames after every change of size.
+        Again();
+    }
+    void Again()
+    {
+        try{view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {again=round},Bridge.Json));}
+        catch(Exception ex){Failure=ex.Message;}
     }
 
     public PlayerOverlay(PlayerTarget target,Coordinator coordinator)
@@ -474,23 +480,29 @@ sealed class PlayerOverlay:Form
             string models=Path.Combine(Bridge.Folder,"transformer");
             Directory.CreateDirectory(models);
             core.SetVirtualHostNameToFolderMapping("models.framerefine.local",models,CoreWebView2HostResourceAccessKind.Allow);
-            core.NavigationStarting+=(_,arg)=>arg.Cancel=arg.Uri!=Address;
+            core.NavigationStarting+=(_,arg)=>arg.Cancel=arg.Uri!=Url;
             core.ProcessFailed+=(_,arg)=>Failure=arg.ProcessFailedKind.ToString();
             core.WebMessageReceived+=Message;
-            core.Navigate(Address);
+            core.Navigate(Url);
         }catch(Exception ex){if(!closed)Failure=ex.ToString();}
     }
     void Message(object? sender,CoreWebView2WebMessageReceivedEventArgs e)
     {
-        if(closed || Parked || e.Source!=Address)return;
+        if(closed || Parked || e.Source!=Url)return;
         try {
             using var json=JsonDocument.Parse(e.WebMessageAsJson);
             var message=json.RootElement;
+            // Work from before the last move may still report.
+            if(!message.TryGetProperty("round",out var own) || own.GetInt32()!=round){
+                // The page finished loading after the video had moved.
+                if(message.GetProperty("type").GetString()=="ready")Again();
+                return;
+            }
             switch(message.GetProperty("type").GetString()){
                 case "ready":
                     var core=view.CoreWebView2;
                     int width=Target.Video.Width,height=Target.Video.Height;
-                    // The page that used the old one is gone.
+                    // The page is done with the old one.
                     buffer?.Dispose();
                     buffer=core.Environment.CreateSharedBuffer((ulong)PlayerCapture.SlotBytes(width,height,Target.Hdr)*PlayerCapture.Slots);
                     core.PostSharedBufferToScript(buffer,CoreWebView2SharedBufferAccess.ReadOnly,
@@ -611,7 +623,7 @@ sealed class PlayerOverlay:Form
             }
             if(Opacity<.5 && !covered && frames==1 && lastFrame!=0 && Environment.TickCount64-heldAt>300 && heldAt!=0){frames=2;Opacity=.999;}
         }
-        if(Opacity>.5 && !below && !Target.NativeVideo && !owner.LsfgActive && owner.Settings is {Compare:true,Upscale:true}){
+        if(Opacity>.5 && !below && !owner.LsfgActive && owner.Settings is {Compare:true,Upscale:true}){
             bool added=handle==null;
             handle??=new SplitHandle(owner);
             handle.Follow(Bounds);
@@ -625,7 +637,7 @@ sealed class PlayerOverlay:Form
         }
         // A still page sends no frames. Push changed settings and keep the picture:
         // BrowserVideo removes this window when the video moves or disappears.
-        if(inBrowser && lastFrame!=0 && stillSettings!=owner.Settings){
+        if((inBrowser || Target.NativeVideo) && lastFrame!=0 && stillSettings!=owner.Settings){
             stillSettings=owner.Settings;
             try{view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {still=true,split=Split,settings=owner.Settings with{FgEngine="builtin"}},Bridge.Json));}
             catch(Exception ex){Failure=ex.Message;}

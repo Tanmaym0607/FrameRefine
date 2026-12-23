@@ -10,9 +10,10 @@ const liteSteps=[.25,.35,.45,.45,.45,.45,...Array(7).fill(.38),.45,.45,.45,.5].m
 const besides={decode:.4,playerDecode:.4,playerPacked:.4,fgTidy:.4,liteCarry:.2,liteShow:.7,fgFinish:.3};
 
 // lite: ms of each step of Transformer Lite at 1920 x 1080, in a playing video.
+// ack: ms until the page hears that the GPU is done.
 // guess: what its test on the idle card says. whole: not in pieces.
 // gpu is then the price of the CNN, before Lite is ready and after it gave up.
-function world({dir,hz,gpu,extra,draw,transfer,lite,guess=lite,whole,slow=transfer*.1,fast=transfer*.1}){
+function world({dir,hz,gpu,extra,draw,transfer,lite,guess=lite,whole,ack=.3,slow=transfer*.1,fast=transfer*.1}){
   const w={main:0,free:0,raf:[],renders:[],pictures:[],pieces:[],problems:new Set(),open:0,saved:0,tests:0,source:0,shownSource:0,upload(){}};
   let events=[],order=0,work=0,drew=false;
   w.at=(time,run)=>{events.push({time,run,order:order++});};
@@ -35,7 +36,8 @@ function world({dir,hz,gpu,extra,draw,transfer,lite,guess=lite,whole,slow=transf
   // Acts once a real frame with Lite is on its way in pieces.
   w.act=(time,run)=>w.at(time,function look(){
     if(w.engine?.job)return run();
-    if(w.main>time+1000)throw Error('No frame in pieces a second after '+time);
+    // A frame can also go at once, when there is enough time before a refresh.
+    if(w.main>time+150)return run();
     w.at(w.main+.1,look);
   });
   // No new pictures. Everything that was started has to end.
@@ -92,7 +94,7 @@ function world({dir,hz,gpu,extra,draw,transfer,lite,guess=lite,whole,slow=transf
         if(!real || drew)w.pictures.push(w.free);
         drew=false;
       },
-      onSubmittedWorkDone:()=>{const done=w.free;return new Promise(r=>w.at(Math.max(done,w.main)+.3,()=>r()));}}};
+      onSubmittedWorkDone:()=>{const done=w.free;return new Promise(r=>w.at(Math.max(done,w.main)+ack,()=>r()));}}};
   const context={configure(c){this.config=c;},getConfiguration(){return this.config;},unconfigure(){},getCurrentTexture:()=>{drew=true;return texture();}};
   w.canvas=()=>({width:0,height:0,style:{cssText:''},getContext:()=>context});
   const store=new Map();
@@ -172,8 +174,8 @@ const options=(target,frames,rest)=>({preset:'detail',compare:false,split:50,ind
 // it on the GPU (.1). shared: capture and rendering use the same GPU.
 async function run({dir=path.join(__dirname,'../extension'),source=60,hz=165,target=90,frames=0,gpu=8,draw=1,transfer=8,
     width=2560,height=1440,native=[2560,1440],browser=false,hdr=true,upscale=true,shared=false,rules,
-    extra=1.7,seconds=6,start=100,twins=0,updates=0,repeats=0,late=0,change=()=>.6,small=.04,packed=false,slow,fast,lite,guess,whole,mode=lite?'adaptive':'aggressive',architecture,acts=[],tail=seconds-2,factor=1}={}){
-  const w=world({dir,hz,gpu,extra,draw,transfer,slow,fast,lite,guess,whole});
+    extra=1.7,seconds=6,start=100,twins=0,updates=0,repeats=0,late=0,change=()=>.6,small=.04,packed=false,slow,fast,lite,guess,whole,ack,mode=lite?'adaptive':'aggressive',architecture,acts=[],tail=seconds-2,factor=1}={}){
+  const w=world({dir,hz,gpu,extra,draw,transfer,slow,fast,lite,guess,whole,ack});
   const listeners={},sent=[],intervals=[];
   const legacy=!/slot/.test(fs.readFileSync(path.join(dir,'player.js'),'utf8'));
   const slots=legacy?1:3,size=Math.ceil(width*(hdr?8:4)/(legacy?1:256))*(legacy?1:256)*height;
@@ -293,8 +295,8 @@ async function run({dir=path.join(__dirname,'../extension'),source=60,hz=165,tar
 // The extension on a playing video. late(n) delays the page's callback for
 // source frame n by that many refreshes, as a busy page does.
 async function runExtension({dir=path.join(__dirname,'../extension'),source=60,hz=165,target=90,frames=0,gpu=8,draw=1,
-    width=1920,height=1080,extra=1.7,seconds=6,late=()=>0,lite,guess,whole,mode=lite?'adaptive':'aggressive',architecture,acts=[],tail=seconds-2}={}){
-  const w=world({dir,hz,gpu,extra,draw,transfer:0,lite,guess,whole});
+    width=1920,height=1080,extra=1.7,seconds=6,late=()=>0,lite,guess,whole,ack,mode=lite?'adaptive':'aggressive',architecture,acts=[],tail=seconds-2}={}){
+  const w=world({dir,hz,gpu,extra,draw,transfer:0,lite,guess,whole,ack});
   const {scope}=w,none=()=>{},box={left:0,top:0,right:2560,bottom:1440,width:2560,height:1440};
   let callback,id=0,visit,link,stats,scan;
   const heard={},fire=name=>heard[name]?.forEach(f=>f());

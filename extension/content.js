@@ -683,7 +683,7 @@
             mode:settings.upscale===false?'FG':levels[level],model:engine.modelName+(s.output?' · Video output':''),
             note:engine.liteNote||'',hdr:false,refresh:s.renderHz,adapter:engine.adapter,interpolating:s.confirmed,
             timing:'real '+((s.count-(s.skipped||0))*1000/duration).toFixed(1)+'/s, not seen by the page '+(s.unseen||0)+', skipped '+(s.skipped||0)+
-              ', render '+(s.ms||0).toFixed(1)+' ms, views '+engine.views+', saving '+(engine.relief||0)+(engine.net?.ms?', Lite test '+engine.net.ms.toFixed(1)+' ms in '+(engine.net.pieces?.length||0)+' pieces':'')};
+              ', render '+(s.ms||0).toFixed(1)+' ms, views '+engine.views+', saving '+(engine.relief||0)+(engine.gpuMs?', GPU '+engine.gpuMs.toFixed(1)+' ms':'')+(engine.net?.ms?', Lite test '+engine.net.ms.toFixed(1)+' ms in '+(engine.net.pieces?.length||0)+' pieces':'')};
           s.unseen=s.skipped=0;
           report();
           // Only explicit Adaptive mode is allowed to switch reconstruction

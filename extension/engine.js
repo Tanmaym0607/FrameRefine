@@ -122,6 +122,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.uniform = d.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     this.values = new Float32Array(16);
     this.sampler = d.createSampler({minFilter:'linear',magFilter:'linear'});
+    if(d.features?.has('timestamp-query'))this.meter={used:0,busy:false,set:d.createQuerySet({type:'timestamp',count:32}),
+      from:d.createBuffer({size:256,usage:GPUBufferUsage.QUERY_RESOLVE|GPUBufferUsage.COPY_SRC}),
+      to:d.createBuffer({size:256,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ})};
     const shaders = globalThis.FrameRefineShaders;
     const module = d.createShaderModule({code:shaders.present});
     this.display = await d.createRenderPipelineAsync({label:'present',
@@ -200,8 +203,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   // ---- Transformer Lite -------------------------------------------------------
   // Takes the place of the CNN once it is ready and as long as it is fast enough
   // for this video. Until then, and otherwise, the CNN keeps running.
-  // opts.lite: 'first' gives up generated frames before Lite, 'auto' the other way
-  // round, 'file' has all the time it needs, anything else is the CNN.
+  // opts.lite: 'first' stays with Lite, whatever it costs, 'auto' uses the CNN when
+  // Lite is too slow, 'file' has all the time it needs, anything else is the CNN.
   liteFor(w,h,{lite:wish,interval,rate,ow,oh}) {
     const model=this.liteModel,key=w+'x'+h;
     if(!model || !wish){this.dropLite();return null;}
@@ -219,7 +222,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     // What the rest of a real frame and the generated ones leave.
     const busy=this.allowed(rate)>1.05,room=interval*(busy?.66:.8)-.8-.7*ow*oh/2e6;
     // The test ran on an idle card, which is slower. The real video decides.
-    const most=wish==='file'?Infinity:room*(wish==='first' && busy?1.6:1.25);
+    const most=wish==='auto'?room*1.25:Infinity;
     const known=this.net?.key===key?this.net.ms:this.known[key];
     if(known>most){
       this.dropLite();
@@ -234,8 +237,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const {net}=this;
     if(!net.ms)return null;
     if(wish==='file'){net.pieces??=this.cutLite(net,Infinity);return net;}
-    this.liteNote='';
-    if(net.cut!==busy){net.cut=busy;net.pieces=this.cutLite(net,busy?2:4);this.tally=null;}
+    this.liteNote=this.behind?'Your PC cannot keep up with Transformer Lite in this video, so frames are lost. Adaptive switches to the CNN then.':'';
+    // Only generated frames have to get through in between.
+    if(net.cut!==busy){net.cut=busy;net.pieces=this.cutLite(net,busy?1.2:Infinity);this.tally=null;}
     return net;
   }
   dropLite() {
@@ -275,16 +279,17 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
   // Pieces of a few milliseconds. The first one also moves the last result.
   cutLite(net,limit) {
     const pieces=[];
-    let from=0,used=1;
+    // The first piece also measures the motion.
+    let from=0,used=.9;
     net.times.forEach((ms,i)=>{
       used+=ms;
       const next=net.times[i+1];
       if(next!==undefined && used+next<=limit)return;
-      const start=from,end=from=i+1;used=0;
-      pieces.push(pass=>{
+      const start=from,end=from=i+1,cost=used;used=0;
+      pieces.push(Object.assign(pass=>{
         if(!start)this.carry(pass);
         net.record(pass,{pic:this.raw.view,old:this.carried.view,fit:this.fit.view},start,end);
-      });
+      },{ms:cost}));
     });
     return pieces;
   }
@@ -327,6 +332,14 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.splitLate=false;
   }
 
+  // For another video or another size of the player. The shaders stay.
+  renew() {
+    this.release();
+    this.allocation='';this.lite=null;
+    this.tired=false;this.behind=0;this.refused={};
+    this.submitted=this.extra=0;
+    this.busy=!!this.pending;
+  }
   destroy() {
     this.closed=true;
     this.net?.destroy();
@@ -341,6 +354,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     if (this.allocation===key) return;
     this.release();
     this.allocation=key;
+    this.gpuMs=0;
     this.passes=[];
     if(this.fgOnly){
       // Two copies of the picture. Nothing larger than the source is stored.
@@ -572,7 +586,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     d.queue.writeBuffer(this.uniform,0,this.values);
     // Everything after the prediction. It changes what is on the screen.
     const rest=(encoder,enc,staged)=>this.complete(encoder,enc,{level,interval,rate,wants,steady,temporal,resized,model,desired},staged);
-    const encoder=d.createCommandEncoder(), enc=encoder.beginComputePass();
+    if(this.meter && !this.meter.busy)this.meter.used=0;
+    const encoder=d.createCommandEncoder(), enc=encoder.beginComputePass(this.stamp());
     const unpack=opts.player?.packed?'playerPacked':'playerDecode';
     if(this.fgOnly){
       // Keep the source pixels. No reconstruction or history blend.
@@ -656,6 +671,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     }
     if(wants)this.finish(enc);
     enc.end();
+    this.readStamps(encoder);
     this.measured=wants || steady;
     this.mixing=generation;
     this.history=true;
@@ -668,9 +684,11 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.modelStatus=this.networks[desired]?.status;
   }
 
-  // One real frame in pieces. The next piece starts when the one before it is
-  // done, so a refresh waits for one piece at most. What is on the screen does
-  // not change until the last piece.
+  // One real frame in pieces. A generated frame starts right after a refresh and
+  // has to be done before the next one, so only a little work may be ahead of it.
+  // This page hears too late what the GPU has finished, so it goes by the clock:
+  // the measured time of every piece and the rhythm of the display. What is on
+  // the screen does not change until the last piece.
   stage(encoder,enc,rest) {
     this.flush();
     const {pieces}=this.lite,start=performance.now();
@@ -678,33 +696,83 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const job=this.job={next:0,done:new Promise(resolve=>end=resolve)};
     this.busy=true;
     this.pending=(this.pending||0)+1;
+    // What the test says, corrected by what the video shows.
+    const all=pieces.reduce((sum,p)=>sum+p.ms,this.closing),pace=Math.min(3,Math.max(.7,(this.gpuMs||all)/all));
+    const cost=()=>(pieces[job.next]?.ms??this.closing)*pace;
     const step=()=>{
-      const last=job.next===pieces.length,target=encoder||this.device.createCommandEncoder({label:last?'Lite end':'Lite '+job.next});
-      const pass=enc||target.beginComputePass();
+      const last=job.next===pieces.length;
+      const target=encoder||this.device.createCommandEncoder({label:last?'Lite end':'Lite '+job.next});
+      const pass=enc||target.beginComputePass(this.stamp());
       encoder=enc=null;
-      if(last){this.job=null;this.quiet=true;rest(target,pass,true);this.quiet=false;}
-      else{
-        pieces[job.next++](pass);
-        pass.end();
-        this.device.queue.submit([target.finish()]);
+      this.load(cost());
+      if(last){
+        this.job=null;this.quiet=true;rest(target,pass,true);this.quiet=false;
+        return true;
       }
-      return last;
+      pieces[job.next++](pass);
+      // Without generated frames there is one piece, and the end goes with it.
+      if(pieces.length===1){encoder=target;enc=pass;return step();}
+      pass.end();
+      this.device.queue.submit([target.finish()]);
+      return false;
     };
     const finish=()=>this.device.queue.onSubmittedWorkDone().then(()=>{
       this.busy=--this.pending>0;
-      if(this.measured || this.relief)this.pressure((performance.now()-start)/this.interval);
+      // Late is fine as long as it keeps up. Lost frames count, see pressure().
+      if(this.measured || this.relief)this.pressure(Math.min(1.5,.6*(performance.now()-start)/this.interval));
       end();
     });
-    const go=()=>{
-      if(this.closed || this.job!==job)return;
-      if(step())finish();
-      else this.device.queue.onSubmittedWorkDone().then(go);
+    // refresh: when the next generated frame may start.
+    job.fill=refresh=>{
+      const tick=this.tick||1000/60,most=refresh+Math.max(1,tick-2.5);
+      let sent=0;
+      while(this.job===job && (!sent || Math.max(this.free||0,performance.now())+cost()<=most)){
+        // A late GPU gets nothing more, unless there is nothing left to do.
+        if(!sent && (this.free||0)>most)return;
+        sent++;
+        if(step()){finish();return;}
+      }
     };
     // A setting changed or the next frame is here. Send everything that is left.
     job.rush=()=>{while(!step());finish();};
     // Another video, another place in it or another size. This picture is void.
     job.drop=()=>{this.job=null;this.busy=--this.pending>0;end();};
-    go();
+    const now=performance.now(),tick=this.tick||1000/60,since=now-(this.lastTick??now);
+    // In a hidden window there are no refreshes to go by.
+    if(pieces.length===1 || since>100)job.rush();
+    else{
+      job.fill(Math.max(now,(this.lastTick??now)+tick));
+      setTimeout(()=>{if(this.job===job)job.rush();},100);
+    }
+  }
+  // The GPU is expected to be busy until then.
+  load(ms) {this.free=Math.max(this.free||0,performance.now())+ms;}
+  // Motion, the display and the picture of generated frames, in ms.
+  get closing() {return .4+.5*this.fresh.width*this.fresh.height/2e6;}
+
+  // How long the GPU works on a real frame, for the status. One frame at a time,
+  // and only on cards with a clock.
+  stamp() {
+    const m=this.meter;
+    if(!m || m.busy || m.used>=30)return undefined;
+    const at=m.used;m.used+=2;
+    return {timestampWrites:{querySet:m.set,beginningOfPassWriteIndex:at,endOfPassWriteIndex:at+1}};
+  }
+  readStamps(encoder) {
+    const m=this.meter;
+    if(!m || m.busy || !m.used)return;
+    const {used}=m;
+    encoder.resolveQuerySet(m.set,0,used,m.from,0);
+    encoder.copyBufferToBuffer(m.from,0,m.to,0,8*used);
+    m.busy=true;m.used=0;
+    // The commands are sent in this turn.
+    Promise.resolve().then(()=>m.to.mapAsync(GPUMapMode.READ,0,8*used)).then(()=>{
+      const t=new BigUint64Array(m.to.getMappedRange(0,8*used));
+      let sum=0;
+      for(let i=0;i<used;i+=2)if(t[i+1]>t[i])sum+=Number(t[i+1]-t[i])/1e6;
+      m.to.unmap();m.busy=false;
+      if(sum>0 && sum<1000)this.gpuMs=this.gpuMs?.9*this.gpuMs+.1*sum:sum;
+    }).catch(()=>{});
   }
   flush() {this.job?.rush();}
   // Resolves when the picture of the last process() is finished.
@@ -736,6 +804,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const now=performance.now();
     this.relief??=0;
     // Compiling shaders and filling caches is not a slow GPU.
+    if(Object.values(this.networks).some(n=>n.status==='compiling') || this.net && !this.net.ms)this.settled=now+2000;
     this.settled??=now+1500;
     if(now<this.settled)return;
     this.strain=share>1?(this.strain||0)+1:Math.max(0,(this.strain||0)-.25);
@@ -751,13 +820,15 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       }
     }
     if(share>.75)this.calm=now;
+    if(this.behind && now-this.behind>5000)this.behind=0;
     if(this.strain>=5 && now-(this.changed||0)>700){
-      if(this.lite && (this.wish==='auto' || this.relief>=3 || !this.primed)){
+      if(this.lite && this.wish==='auto'){
         this.strain=0;this.changed=now;
         // Not now: this frame is not finished yet.
         this.tired=true;
         return;
       }
+      if(this.lite && (this.relief>=3 || !this.primed)){this.strain=0;this.changed=now;this.behind=now;return;}
       // Going back up failed. Wait longer before the next attempt. The first
       // seconds do not count: the page and other programs still load then.
       if(now-this.settled>10000 && this.raised && now-this.raised<4000)this.patience=Math.min(24000,(this.patience||1500)*2);
@@ -884,7 +955,12 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     return !missed;
   }
 
+  // Called with every refresh of the display.
   interpolate(time) {
+    this.tween(time);
+    this.job?.fill?.(time+(this.tick||1000/60));
+  }
+  tween(time) {
     const tick=time-(this.lastTick??time);
     this.lastTick=time;
     // The usual gap between refreshes, not the odd long one.
@@ -951,10 +1027,13 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     // Let an incoming real frame queue behind two cheap draws at most. Never
     // drop a source frame just because an interpolation is still finishing.
     if(synthetic){
+      // With Lite the page hears later that they are done.
+      const most=this.lite?2:1;
+      this.load(.6);
       this.flying=(this.flying||0)+1;
-      this.syntheticBusy=this.flying>1;
+      this.syntheticBusy=this.flying>most;
       this.device.queue.onSubmittedWorkDone().then(()=>{
-        this.syntheticBusy=--this.flying>1;
+        this.syntheticBusy=--this.flying>most;
         if(this.splitLate && !this.syntheticBusy)this.setSplit(this.values[8]*100);
       });
     }else if(!this.quiet){ // stage() counts its frame itself, once

@@ -19,7 +19,7 @@
   const descriptions={
     architecture:{
       adaptive:'Holds your frame rate first. Uses Transformer Lite when your PC can keep up, and a lighter CNN mode when it cannot.',
-      lite:'The small model for live video, taught by your own Transformer. Gives up some generated frames before it hands over to the CNN.',
+      lite:'The small model for live video, taught by your own Transformer. Stays on, also when your PC cannot keep up. Then it gives up generated frames first.',
       cnn:'The built-in network. You choose the mode, and it stays on it.'
     },
     mode:{

@@ -4,8 +4,18 @@
 (() => {
   const bridge=window.chrome?.webview;
   if(!bridge)return;
-  const send=(type,data={})=>bridge.postMessage({type,...data});
-  const fault=reason=>send('error',{reason:String(reason)});
+  // The host counts how often the video moved to another place or size. Everything
+  // here says which one it belongs to. The engine stays, because compiling its
+  // shaders takes seconds.
+  let round=0,stop,kept;
+  const post=(type,data={},own=round)=>bridge.postMessage({type,round:own,...data});
+  bridge.addEventListener('message',({data})=>{
+    if(!Number.isInteger(data?.again))return;
+    round=data.again;
+    stop?.();
+    post('ready');
+  });
+  const fault=reason=>post('error',{reason:String(reason)});
   addEventListener('error',e=>fault(e.message));
   addEventListener('unhandledrejection',e=>fault(e.reason));
   const canvas=document.querySelector('canvas');
@@ -15,7 +25,15 @@
     const {width,height,hdr,white,nativeWidth,nativeHeight,browser}=e.additionalData;
     const pitch=(columns,size)=>Math.ceil(columns*size/256)*256;
     const slotBytes=pitch(width,hdr?8:4)*height;
-    const engine=await FrameRefineEngine.create(canvas,hdr,fault);
+    stop?.();
+    const own=round;
+    let engine=kept;kept=null;
+    if(!engine || engine.hdr!==hdr || engine.closed){
+      engine?.destroy();
+      engine=await FrameRefineEngine.create(canvas,hdr,reason=>fault(reason));
+    }else engine.renew();
+    if(own!==round){kept=engine;return;}
+    const send=(type,data)=>post(type,data,own);
     const source={videoWidth:width,videoHeight:height};
     let texture,player,grid,warmup,uploadW,uploadH;
     let last,interval=1000/30,known=0,odd=0,fastUntil=0,tick=0,hz=60,measured=0,uploading=0,skips=0,received=0;
@@ -28,8 +46,11 @@
     // a slightly smaller working size, then a lighter preset. The badge shows
     // the preset in use. Shrinking further would lose more than it restores.
     const steps=[[2,1,3],[0,1,3],[-1,1,3],[-1,1.25,3],[-1,1.5,3],[-1,1.25,1],[-1,1.5,1],[-1,1.25,0],[-1,1.5,0]];
-    const levelNow=mode=>Math.min(FrameRefineEngine.levelFor(mode,levelCap),browser?steps[load][2]:3);
-    let load=0,easy=0,floor=0,loadKey='';
+    // Only Adaptive may change the preset. A chosen one stays, and gives up no
+    // more than its extra passes.
+    let load=0,easy=0,floor=0,loadKey='',fixed=false;
+    const most=()=>fixed?2:steps.length-1,step=()=>steps[Math.min(load,most())];
+    const levelNow=mode=>Math.min(FrameRefineEngine.levelFor(mode,levelCap),browser?step()[2]:3);
     function remember(level){
       const key='work/'+level+'/'+Math.round(width*height/4e5)+'/'+(plan?.h||0);
       if(key===loadKey)return;
@@ -37,7 +58,7 @@
       try{load=Math.min(steps.length-1,Math.max(0,+localStorage.getItem(key)||0));}catch{load=0;}
     }
     function setLoad(next){
-      load=Math.max(0,Math.min(steps.length-1,next));easy=0;measured=0;warmup=true;
+      load=Math.max(0,Math.min(most(),next));easy=0;measured=0;warmup=true;
       try{localStorage.setItem(loadKey,load);}catch{}
     }
     const captured=()=>[uploadW,uploadH];
@@ -121,7 +142,7 @@
     let lastFactor=1;
     function setGrid(settings,half,factor){
       const restored=usable() && settings.upscale!==false;
-      const shrink=settings.upscale===false?1:Math.min(3,factor*(browser?steps[load][1]:1));
+      const shrink=settings.upscale===false?1:Math.min(3,factor*(browser?step()[1]:1));
       const next=[half,restored?plan.key:shrink].join('/');
       if(grid===next)return;
       grid=next;
@@ -144,7 +165,9 @@
     }
     const found=()=>usable()?'Original '+plan.w+' × '+plan.h+' recovered':browser?'Original size not found':'';
     const times=[];
+    let closed=false;
     function refresh(now){
+      if(closed)return;
       const elapsed=now-tick;
       if(elapsed>3 && elapsed<44){
         times.push(elapsed);
@@ -163,7 +186,7 @@
     requestAnimationFrame(refresh);
     // Paused videos and slides send one frame. Draw it again once the model is
     // ready or a setting changes, without generated frames.
-    setInterval(()=>{
+    const timer=setInterval(()=>{
       if(!player || !current || engine.busy || performance.now()-arrived<350)return;
       // The last picture stays in shared memory while the video is paused.
       if(!plan && tries<4 && !player.packed)look(current);
@@ -172,7 +195,7 @@
       if(drawn===key)return;
       drawn=key;
       engine.resetHistory();
-      engine.process(source,{upscale:current.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,rate:1,captured:captured(),restore:usable(),lite:wish(current),interval,compare:current.compare,split:current.split,
+      engine.process(source,{upscale:current.upscale,ow:width,oh:height,level,effort:browser?step()[0]:effort,rate:1,captured:captured(),restore:usable(),lite:wish(current),interval,compare:current.compare,split:split??current.split,
         player,white,nativeFit:!!nativeWidth});
       engine.finished().then(()=>{
         indicator.update(current,level,null,0,0,!!engine.lite);
@@ -181,7 +204,8 @@
           output:width+' × '+height,adapter:engine.adapter,mode:current.upscale===false?'FG':FrameRefineEngine.modes[level],refresh:hz,hdr,model:engine.modelName,note:note||engine.liteNote||''}});
       });
     },150);
-    bridge.addEventListener('message',event=>{
+    const listen=event=>{
+      if(event.data?.again!==undefined)return;
       if('residual' in event.data){engine.setResidual(event.data.residual);return;}
       if(event.data.split!==undefined && event.data.split!==split){
         split=event.data.split;
@@ -193,6 +217,7 @@
       const {timestamp,settings,half,factor=1,packed=false,lost=0}=event.data;
       if(split!==undefined)settings.split=split;
       choose(settings);
+      fixed=settings.mode!=='adaptive';
       const wanted=FrameRefineEngine.levelFor(settings.mode,levelCap);
       if(browser)remember(settings.upscale===false?'fg':wanted);
       settings.lsfgActive=event.data.lsfgActive;
@@ -244,7 +269,18 @@
       }
       if(waiting){skips++;dropped++;release(waiting);}
       render(event.data);
-    });
+    };
+    bridge.addEventListener('message',listen);
+    stop=()=>{
+      stop=null;closed=true;waiting=null;
+      clearInterval(timer);
+      bridge.removeEventListener('message',listen);
+      engine.resetHistory();
+      texture?.destroy();
+      for(const b of ring)b.buffer.destroy();
+      bridge.releaseBuffer?.(memory);
+      kept=engine;
+    };
     function render(data){
       const {settings,slot=0,packed}=data;
       waiting=null;
@@ -261,7 +297,7 @@
       uploading=uploading?.9*uploading+.1*(uploaded-start):uploaded-start;
       count++;
       // Until the rate is known, use the path that keeps up with 60 FPS.
-      engine.process(source,{fastSource:known<6 || start<fastUntil,upscale:settings.upscale,ow:width,oh:height,level,effort:browser?steps[load][0]:effort,captured:captured(),restore:usable(),lite:wish(settings),rate,interval,dynamic:settings.frames===0,compare:settings.compare,split:settings.split,
+      engine.process(source,{fastSource:known<6 || start<fastUntil,upscale:settings.upscale,ow:width,oh:height,level,effort:browser?step()[0]:effort,captured:captured(),restore:usable(),lite:wish(settings),rate,interval,dynamic:settings.frames===0,compare:settings.compare,split:split??settings.split,
         player,white,nativeFit:!!nativeWidth});
       engine.finished().then(()=>{
         const now=performance.now();
@@ -284,7 +320,7 @@
           fps,rendered,ms:Math.round(measured*10)/10,
           timing:'real '+(count/seconds).toFixed(1)+'/s, lost before upload '+missing+', skipped '+dropped+
             ', upload '+uploading.toFixed(1)+' ms, render '+measured.toFixed(1)+' ms, '+(player.packed?'10-bit':hdr?'16-bit':'8-bit')+
-            ', page refreshes '+(refreshes/seconds).toFixed(0)+'/s, generated '+(((engine.extra||0)-(counted||0))/seconds).toFixed(1)+'/s, views '+engine.views+', saving '+(engine.relief||0)+(engine.net?.ms?', Lite test '+engine.net.ms.toFixed(1)+' ms in '+(engine.net.pieces?.length||0)+' pieces':''),
+            ', page refreshes '+(refreshes/seconds).toFixed(0)+'/s, generated '+(((engine.extra||0)-(counted||0))/seconds).toFixed(1)+'/s, views '+engine.views+', saving '+(engine.relief||0)+(engine.gpuMs?', GPU '+engine.gpuMs.toFixed(1)+' ms':'')+(engine.net?.ms?', Lite test '+engine.net.ms.toFixed(1)+' ms in '+(engine.net.pieces?.length||0)+' pieces':''),
           hdr,interpolating:rates.generating,
           model:engine.modelName,note:note||engine.liteNote||''}});
         count=missing=dropped=refreshes=0;counted=engine.extra||0;
@@ -323,5 +359,5 @@
     }
     send('start');
   });
-  send('ready');
+  post('ready');
 })();

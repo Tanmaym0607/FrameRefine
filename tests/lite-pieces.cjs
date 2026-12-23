@@ -68,6 +68,11 @@ const extension={...both,
     };
     const whole=await test('in one go',{whole:true});
     check(whole.screen<120,way+': one go should lose frames',whole);
+    // The page hears late that the GPU is done. That must not cost frames.
+    for(const ack of [1.5,3,5])for(const target of [165,120,60]){
+      const r=await test('late news',{ack,target});
+      check(r.source>58.5 && r.screen>target-2 && isLite(r) && !r.saved,`${way}, ${target} FPS, news after ${ack} ms`,r);
+    }
     for(const architecture of ['transformer','cnn']){
       const split=await test('60 FPS',{architecture});
       check(full(split) && isLite(split) && !split.saved && split.tests===1,way+' 60 to 165',split);
@@ -87,10 +92,10 @@ const extension={...both,
       const name=`${k}x the time, ${guess===liteSteps?'found in the video':'found by the test'}`;
       const auto=await test('Adaptive, '+name,{architecture:'cnn',lite:slower(k),guess,seconds:9,tail:4});
       check(full(auto) && !isLite(auto) && !auto.saved && auto.note,`${way}, Adaptive, ${name}`,auto);
-      const first=await test('Lite first, '+name,{lite:slower(k),guess,seconds:12,tail:4});
-      check(full(first) && !isLite(first) && first.note,`${way}, Lite first, ${name}`,first);
-      // It stops generating before it gives up on Lite.
-      if(guess===liteSteps)check(first.saved===3,`${way}, Lite first, ${name}: Lite gave up at saving ${first.saved}`);
+      // A chosen Lite stays. It stops generating and says why frames are lost.
+      const first=await test('Lite chosen, '+name,{lite:slower(k),guess,seconds:14,tail:4});
+      check(isLite(first) && (first.relief===3 || first.source>55) && first.source>(k===2?45:28),`${way}, Lite chosen, ${name}`,first);
+      if(k===3)check(first.note,`${way}, Lite chosen, ${name}: no word about it`);
     }
     // A little too slow for all frames. Real ones are never lost, and what works
     // without frame generation also works when frame generation has to stop.
