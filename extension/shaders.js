@@ -997,11 +997,18 @@ globalThis.FrameRefineShaders = (() => {
       }
       return rows;
     }`;
+  // The motion of the video inside the measured picture. The four numbers have
+  // other names for the CNN.
+  const part=`
+    fn part(t:texture_2d<f32>,uv:vec2f)->vec2f{
+      let size=vec2f(u.temporal,u.hasOlder);
+      return sampleAt(t,vec2f(u.strength,u.cleanup)+uv*size).xy/size;
+    }`;
   // The last result moved to this frame, and how far Lite may trust it. The same
   // as carry() and fit() of the training.
   const liteCarry=small(['now','before','last','flow'],['old','fit'],`
     let n=vec2f(dim);let end=vec2i(dim)-1;
-    let v=sampleAt(flow,uv).xy*u.history;
+    let v=part(flow,uv)*u.history;
     var off=0.;
     for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
       let at=uv+vec2f(f32(x),f32(y))/n;
@@ -1013,8 +1020,11 @@ globalThis.FrameRefineShaders = (() => {
     let r=cells(last,a,end);
     let top=mix(r[0].xy,r[0].yz,t.x);let mid=mix(r[1].xy,r[1].yz,t.x);let low=mix(r[2].xy,r[2].yz,t.x);
     textureStore(old,p,vec4f(mix(top,mid,t.y),mix(mid,low,t.y)));
-    textureStore(fit,p,vec4f(select(0.,exp(-off*off),seen)*u.history,0.,0.,1.));
-  `,`
+    // Lite has learned from pairs of frames. With full trust in its own results
+    // small errors grow from frame to frame, with a third they do not.
+    let sure=select(0.,exp(-off*off),seen)*u.history;
+    textureStore(fit,p,vec4f(.3*sure,sure,0.,1.));
+  `,part+`
     // Three by three values. They lie in four texels.
     fn cells(t:texture_2d<f32>,a:vec2i,end:vec2i)->array<vec3f,3>{
       let q=a>>vec2u(1);let odd=a&vec2i(1);
@@ -1026,7 +1036,7 @@ globalThis.FrameRefineShaders = (() => {
       return r;
     }`);
   // The result at the size of the player, with the color of the frame.
-  const liteShow=small(['base','made'],['dest'],`
+  const liteShow=small(['base','made','shown','flow','fit'],['dest'],`
     let n=vec2f(textureDimensions(base));let end=vec2i(n)-1;
     var y:f32;
     if(all(dim==2*vec2u(n))){let v=textureLoad(made,p/2,0);y=v[(p.x&1)+2*(p.y&1)];}
@@ -1045,9 +1055,17 @@ globalThis.FrameRefineShaders = (() => {
       let l=dot(c,k);let e=(l-y)*14.;let w=1./(1.+e*e);
       sum+=w*(c-l);total+=w;
     }
-    let rgb=y+sum/total;
+    var rgb=y+sum/total;
+    if(u.history>.5){
+      // Noise changes from frame to frame, the scene does not. Small differences
+      // to the last picture are halved where nothing moves, less where it does.
+      let v=part(flow,uv);
+      let past=sampleAt(shown,uv+v).rgb-rgb;
+      let far=dot(abs(past),k)/.035;
+      rgb+=past*sampleAt(fit,uv).y*exp(-far*far)*mix(.5,.2,min(1.,length(v*n)));
+    }
     textureStore(dest,p,vec4f(rgb,luma(rgb)));
-  `,lattice+`
+  `,lattice+part+`
     fn catmull(v:vec4f,t:f32)->f32{
       return v.y+.5*t*(v.z-v.x+t*(2.*v.x-5.*v.y+4.*v.z-v.w+t*(3.*(v.y-v.z)+v.w-v.x)));
     }`);

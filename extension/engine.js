@@ -91,6 +91,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.groups = new Map();
     this.pipelines = {};
     this.refused = {};
+    this.known = {};
     this.resetHistory();
     device.lost.then(() => {if (!this.closed) fault('GPU disconnected');});
     device.onuncapturederror = e => {
@@ -207,25 +208,34 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.wish=wish;
     const refused=this.refused[key];
     if(refused && performance.now()<refused.until){this.liteNote=refused.note;return null;}
+    // For files 32-bit is fast enough and any size is fine.
+    const large=w*h>1920*1088;
+    if(wish!=='file' && (large || !this.device.features?.has('shader-f16'))){
+      this.dropLite();
+      this.liteNote=large?'Transformer Lite works on videos up to 1080p. This one is larger, so the CNN is used.':
+        'Transformer Lite needs a newer graphics card, so the CNN is used.';
+      return null;
+    }
+    // What the rest of a real frame and the generated ones leave.
+    const busy=this.allowed(rate)>1.05,room=interval*(busy?.66:.8)-.8-.7*ow*oh/2e6;
+    // The test ran on an idle card, which is slower. The real video decides.
+    const most=wish==='file'?Infinity:room*(wish==='first' && busy?1.6:1.25);
+    const known=this.net?.key===key?this.net.ms:this.known[key];
+    if(known>most){
+      this.dropLite();
+      this.liteNote='Transformer Lite needs about '+known.toFixed(1)+' ms per frame here. This video leaves '+Math.max(1,room).toFixed(1)+' ms, so the CNN is used.';
+      return null;
+    }
     if(this.net?.key!==key){
       this.dropLite();
-      if(!this.device.features?.has('shader-f16')){this.liteNote='Transformer Lite needs a newer graphics card, so the CNN is used.';return null;}
-      if(wish!=='file' && w*h>1920*1088){this.liteNote='Transformer Lite works on videos up to 1080p. This one is larger, so the CNN is used.';return null;}
       this.prepareLite(w,h).catch(()=>{});
       return null;
     }
     const {net}=this;
     if(!net.ms)return null;
     if(wish==='file'){net.pieces??=this.cutLite(net,Infinity);return net;}
-    // What the rest of a real frame and the generated ones leave.
-    const busy=rate>1.05,room=interval*(busy?.66:.8)-.8-.7*ow*oh/2e6;
-    // The test ran on an idle card, which is slower. The real video decides.
-    if(net.ms>room*(wish==='first' && busy?1.6:1.25)){
-      this.refuseLite('Transformer Lite needs about '+net.ms.toFixed(1)+' ms per frame here. This video leaves '+Math.max(1,room).toFixed(1)+' ms, so the CNN is used.',20000);
-      return null;
-    }
     this.liteNote='';
-    if(net.cut!==busy){net.cut=busy;net.pieces=this.cutLite(net,busy?2:4);}
+    if(net.cut!==busy){net.cut=busy;net.pieces=this.cutLite(net,busy?2:4);this.tally=null;}
     return net;
   }
   dropLite() {
@@ -251,7 +261,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       const {liteCarry,liteShow}=FrameRefineShaders;
       await Promise.all([net.prepare(),...Object.entries({liteCarry,liteShow}).map(async([name,code])=>{this.pipelines[name]??=await this.compile(code,name);})]);
       net.times=await net.measure();
-      net.ms=net.times.reduce((a,b)=>a+b);
+      net.ms=this.known[net.key]=net.times.reduce((a,b)=>a+b);
       net.output={id:this.ids=(this.ids||0)+1,view:net.result.createView()};
       if(this.net===net)this.liteNote='';
       return net;
@@ -352,7 +362,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       this.full=full?this.texture(...full):null;
       this.fresh=this.texture(ow,oh);
       this.current=this.texture(ow,oh);
-      this.restore=restore?this.planRestore(restore,...full):null;
+      this.restore=restore?this.planRestore(restore,...full,true):null;
       this.views=1;this.cascade=false;
       return;
     }
@@ -452,7 +462,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
 
   // Everything needed to turn a captured, enlarged picture into the frame the
   // browser started from. See restore.js.
-  planRestore({w,h,x,y,wx,wy},width,height) {
+  planRestore({w,h,x,y,wx,wy},width,height,lite=false) {
     const d=this.device;
     const buffer=(data,usage)=>{
       const b=d.createBuffer({size:data.byteLength,usage:usage|GPUBufferUsage.COPY_DST});
@@ -463,7 +473,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const left=Math.max(0,Math.round(x[0])),top=Math.max(0,Math.round(y[0]));
     const right=Math.min(width,Math.round(x[1])),bottom=Math.min(height,Math.round(y[1]));
     return {
-      column:this.texture(width,h),inner:this.texture(right-left,bottom-top),
+      column:this.texture(width,h),inner:this.texture(right-left,bottom-top),innerOld:lite?this.texture(right-left,bottom-top):null,
+      part:[x[0]/width,y[0]/height,(x[1]-x[0])/width,(y[1]-y[0])/height],
       wx:buffer(wx.data,GPUBufferUsage.STORAGE),wy:buffer(wy.data,GPUBufferUsage.STORAGE),
       box:buffer(new Float32Array([left,top,right-left,bottom-top]),GPUBufferUsage.UNIFORM),
       exact:buffer(new Float32Array([x[0],y[0],x[1]-x[0],y[1]-y[0]]),GPUBufferUsage.UNIFORM)
@@ -556,6 +567,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.values.set([ow,oh,+(this.history && (!lite || this.measured)),sharpness,cleanup,temporal,+this.hdr,
       generation?0:1,compare?(opts.split??50)/100:0,+(!!model || this.refined || !!lite),+(level>=2),+this.priorMotion,opts.white || 1,+aggressive,+cascade,
       +(width!==ow || height!==oh)]);
+    // Where the video is in the picture whose motion is measured.
+    if(lite)[this.values[3],this.values[4],this.values[5],this.values[11]]=this.restore?.part||[0,0,1,1];
     d.queue.writeBuffer(this.uniform,0,this.values);
     // Everything after the prediction. It changes what is on the screen.
     const rest=(encoder,enc,staged)=>this.complete(encoder,enc,{level,interval,rate,wants,steady,temporal,resized,model,desired},staged);
@@ -585,7 +598,9 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       if(lite){
         // Lite needs longer than one refresh of a fast display. In one go the
         // generated frames would wait for it, so it goes in short pieces.
-        this.measure(enc,this.raw,true);
+        // Generated frames move the whole picture, so with black bars around the
+        // video its motion is measured with them. See part() in shaders.js.
+        this.measure(enc,this.restore?this.full:this.raw,true);
         this.stage(encoder,enc,rest);
         return;
       }
@@ -599,12 +614,14 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     const d=this.device,generation=wants && this.primed;
     if(staged){
       // Refreshes and settings used the parameters since the first piece.
-      this.values[2]=+this.history;this.values[7]=generation?0:1;this.values[11]=+this.priorMotion;
+      this.values[2]=+(this.history && this.measured);this.values[7]=generation?0:1;
       d.queue.writeBuffer(this.uniform,0,this.values);
     }
     this.visible=this.full||this.raw||this.current;
     if(this.lite){
-      this.step(enc,'liteShow',[this.raw,this.net.output],[this.restore?.inner||this.fresh]);
+      const {restore}=this;
+      if(restore)[restore.inner,restore.innerOld]=[restore.innerOld,restore.inner];
+      this.step(enc,'liteShow',[this.raw,this.net.output,restore?.innerOld||this.current,this.motion.prior,this.fit],[restore?.inner||this.fresh]);
       if(this.restore)this.pass(enc,'compose',[this.restore.inner.view,this.full.view,this.raw.view,this.restore.box,this.restore.exact],this.fresh);
       [this.current,this.fresh]=[this.fresh,this.current];
       this.motion.turn();
@@ -722,6 +739,17 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.settled??=now+1500;
     if(now<this.settled)return;
     this.strain=share>1?(this.strain||0)+1:Math.max(0,(this.strain||0)-.25);
+    if(this.lite){
+      // Two or three lost frames a second never add up to strain, but they show.
+      const tally=this.tally??={frames:0,lost:0};
+      tally.frames++;tally.lost+=share>=2;
+      if(tally.frames>=120){
+        // Once can be anything. Twice in a row is this video.
+        const often=tally.lost>=3;
+        if(often && tally.often)this.strain=5;
+        this.tally={frames:0,lost:0,often};
+      }
+    }
     if(share>.75)this.calm=now;
     if(this.strain>=5 && now-(this.changed||0)>700){
       if(this.lite && (this.wish==='auto' || this.relief>=3 || !this.primed)){
