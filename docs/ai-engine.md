@@ -24,3 +24,18 @@ Loss against 32 bits on 11 test pictures, simulated on the processor:
 **Sizes**
 
 A video uses one model for its exact frame, up to 1152 x 1984 with borders. Pictures use one of four prepared sizes, because the engine is built once for each size. 3x and 4x run twice. If the card has too little memory or refuses FP8, smaller parts and then 16 bits follow. The engine closes after 90 seconds without work.
+
+**Speed test**
+
+`FrameRefine.exe --ai-test <folder>` compares the current model with other orders of the same sums (`AiPlan` in `AiModel.cs`). Nothing uses them outside the test yet. A name such as `fp8-a-512x512` is the kind of numbers, the order and the size.
+
+| Order | What is different |
+| --- | --- |
+| a | Sets of 64 pixels are made once per attention, before its norm, by one Gather. Wide layers are 1 x 1 convolutions. Attention in 16 bits, in the order NVIDIA joins into one step |
+| b | a, but attention is the ONNX operator Attention (opset 23) |
+| c | a, but Transpose, Slice and Concat make the sets |
+| d | a, but the wide layers are MatMul |
+
+What helped alone is then tested together (`bd`), then with `enable_cuda_graph` (`replay`), then at 1152 x 1984. It stops after about 6 minutes, and `progress.txt` and `report.json` grow after every model.
+
+The current model reads and writes 25 GB for one 512 x 512 part just to change the layout, order a 9 GB (no joined steps counted). Its FP8 attention cannot be joined: on RTX 50 cards that needs heads of 32 numbers, these have 16.
