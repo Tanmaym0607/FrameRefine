@@ -3,8 +3,8 @@
     python tools/eco-fit.py <folder with pictures>
 
 Every pixel of the small picture belongs to one of 96 kinds: 8 directions, 4
-strengths and 3 clearnesses of the edge around it. Each kind gets the 5 x 5 filter
-that comes closest to the original, by least squares. adaptive in shaders.js does
+strengths and 3 clearnesses of the edge around it. Each kind gets the filter of
+13 pixels that comes closest to the original, by least squares. adaptive in shaders.js does
 the same sums. Half of the pictures are compressed with x264 first (needs ffmpeg).
 The filters in the app come from frames of Big Buck Bunny and Sintel, photos from
 scikit-image and scikit-learn, and drawn text."""
@@ -19,7 +19,9 @@ import numpy as np
 
 LUMA = np.float32([.0722, .7152, .2126])
 CUBIC = np.float32([-9, 111, 29, -3])/128  # right half of a pixel
-STRONG, CLEAR, KINDS, TAPS = np.float32([.012, .035, .1]), (.25, .55), 96, 25
+STRONG, CLEAR, KINDS = np.float32([.012, .035, .1]), (.25, .55), 96
+NEAR = [(a, b) for b in range(-2, 3) for a in range(-2, 3) if abs(a)+abs(b) < 3]
+TAPS = len(NEAR)
 
 
 def kinds(y):
@@ -76,7 +78,7 @@ def main():
                 s, g = turn(y), turn(goal)
                 h, w = s.shape
                 p = np.pad(s, 2, 'edge')
-                x = np.stack([p[b:b+h, a:a+w] for b in range(5) for a in range(5)], -1)-s[..., None]
+                x = np.stack([p[2+b:2+b+h, 2+a:2+a+w] for a, b in NEAR], -1)-s[..., None]
                 out = np.stack([g[::2, ::2], g[1::2, ::2], g[::2, 1::2], g[1::2, 1::2]], -1)-s[..., None]
                 kind = kinds(s)
                 for k in range(KINDS):
@@ -86,7 +88,7 @@ def main():
         print(file.name, file=sys.stderr)
     # Kinds with few examples stay close to the sharp cubic.
     half = [np.append(CUBIC[::-1], 0), np.insert(CUBIC, 0, 0)]
-    cubic = np.stack([np.outer(half[b], half[a]).ravel() for a in (0, 1) for b in (0, 1)], -1)
+    cubic = np.stack([[np.outer(half[b], half[a])[y+2, x+2] for x, y in NEAR] for a in (0, 1) for b in (0, 1)], -1)
     table = np.stack([np.linalg.solve(q[k]+(1e-4*np.trace(q[k])/TAPS+2e-3)*np.eye(TAPS), v[k]+2e-3*cubic) for k in range(KINDS)])
     print(base64.b64encode(np.round(table*8192).astype('<i2').tobytes()).decode())
 

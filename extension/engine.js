@@ -146,7 +146,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       this.pipelines[name] = await this.compile(shaders[name],name);
     }));
     const table=shaders.adaptiveTable();
-    this.filters=d.createBuffer({size:table.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    this.filters=d.createBuffer({size:table.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
     d.queue.writeBuffer(this.filters,0,table);
     // Eight bits per color hold an SDR picture and take half the bandwidth.
     this.compact=hdr?'rgba16float':'rgba8unorm';
