@@ -170,6 +170,11 @@
     show('settings',!!s);show('optionCards',!!s);show('resume',!s&&!desktop);
     // The desktop app owns the countdown, so it keeps running if this closes.
     const scale=s&&data.scale;
+    // Another program can own Shift + Alt + S. Then show the one that works.
+    const usual='Shift + Alt + S',key=scale?.key??usual;
+    const badge=document.querySelector('kbd');
+    badge.textContent=key;badge.style.display=key?'':'none';
+    const how=key===usual?'':usual+' is in use by another app. ';
     show('scale',!!scale && (!desktop || $('studio').hidden));
     if(scale){
       $('scale').textContent=scale.count?'Cancel · '+scale.count:scale.on?'Unscale':'Scale';
@@ -218,7 +223,7 @@
     const active=data.enabled && m?.state==='Active';
     $('status').classList.toggle('on',!!active);
     $('status').textContent=s.suspended?'Paused':!data.enabled?'Inactive':m?.state||'Ready';
-    $('info').textContent=data.error|| (s.suspended?'Press Shift + Alt + S in the player to resume.':s.power==='off'?'Power policy disabled':s.power==='ac'&&!data.online?'Waiting for AC power':!on?'Both effects off':
+    $('info').textContent=data.error|| (s.suspended?how+'Press Scale'+(key?', or '+key+' over your video.':'.'):s.power==='off'?'Power policy disabled':s.power==='ac'&&!data.online?'Waiting for AC power':!on?'Both effects off':
       m?.state==='Active'?[picture(m),m.fps+' → '+m.rendered+' FPS',route(m),chip(m.adapter)].filter(Boolean).join('   ·   '):
       m?.state==='Paused' && picture(m)?[m.reason,picture(m)].filter(Boolean).join(' · '):
       m?.reason||(desktop&&data.connections?'Browser connected. Bring a playing video into view.':'Waiting for visible video'));
@@ -227,7 +232,7 @@
       $('status').textContent='Scaling in '+scale.count;
       $('info').textContent='Switch to your video or game now.';
     }else if(scale?.notice && !scale.on && !data.error)$('info').textContent=scale.notice;
-    $('connection').textContent=(data.online?'Plugged in':'On battery')+'   ·   '+(desktop?(data.connections?'Browser connected':'Desktop ready'):'Shift + Alt + S toggles both effects');
+    $('connection').textContent=(data.online?'Plugged in':'On battery')+'   ·   '+(desktop?(data.connections?'Browser connected':'Desktop ready'):key?key+' scales or unscales':'');
     if(desktop){
       show('update',!!data.updateReady);
       const u=data.update||{};

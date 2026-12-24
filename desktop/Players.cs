@@ -216,7 +216,7 @@ sealed class Players : IDisposable
     {
         owner=coordinator;
         selection=new VideoSelection(owner);
-        selection.PairPressed+=Pair;
+        owner.PairPressed+=Pair;
         owner.SplitMoved+=split=>overlay?.MoveSplit(split);
         ConnectMedia();
         online=owner.Online;
@@ -233,22 +233,27 @@ sealed class Players : IDisposable
     long heldSince;
     bool Holding=>owner.Settings.Suspended && owner.PowerAllowed && overlay?.InBrowser==true && Environment.TickCount64-heldSince<120000;
     long searching;
-    // Shift+Alt+S scales the tab in front, or stops when it is scaled.
+    // Whether the window in front, or the browser behind FrameRefine, is scaled.
+    bool Shown(PlayerTarget? page)=>owner.Enabled && (owner.Selected || (page==null?owner.Local!=null:
+        overlay is {InBrowser:true,Held:false,Parked:false} || owner.ExtensionPlaying(page.Name)));
+    static void Say(string text,PlayerTarget? page)=>Toast.Say(text,
+        (page ?? PlayerTarget.WindowTarget())?.Video ?? Screen.FromPoint(Cursor.Position).Bounds);
+    // Shift+Alt+S does at once what the Scale button does after its countdown,
+    // or stops when the window is scaled.
     void Pair()
     {
         try {
-            var page=PlayerTarget.Browser();
-            bool shown=page==null || overlay is {InBrowser:true,Held:false,Parked:false} || owner.Selected || owner.ExtensionPlaying(page.Name);
-            if(owner.Enabled && shown){
-                owner.TogglePair();
+            var page=PlayerTarget.Browser(PlayerTarget.OwnWindowInFront()?lastBrowser:default);
+            if(Shown(page)){
+                selection.Unscale();
                 searching=0;
-                if(page!=null)Toast.Say("FrameRefine off",page.Video);
-            }else if(!owner.Resume()){
-                if(page!=null)Toast.Say(owner.PowerAllowed?"Turn on scaling or frame generation in FrameRefine":
-                    owner.Settings.Power=="off"?"FrameRefine is disabled under Power":"FrameRefine is waiting for AC power",page.Video);
-            }else if(page!=null){
-                Toast.Say("FrameRefine on",page.Video);
-                if(!owner.ExtensionPlaying(page.Name) && owner.Settings.Players){
+                Say("FrameRefine off",page);
+            }else{
+                string notice=selection.ScaleForeground(page);
+                bool extension=page!=null && owner.ExtensionPlaying(page.Name);
+                bool on=owner.Enabled && (page==null?notice=="":extension || owner.Settings.Players);
+                Say(on?"FrameRefine on":notice!=""?notice:"No video found here",page);
+                if(on && page!=null && !extension){
                     searching=Environment.TickCount64;
                     Check(null,EventArgs.Empty);
                     browser?.Hurry();
@@ -284,9 +289,8 @@ sealed class Players : IDisposable
                 next=null;
             }
             owner.NativeCapture=native!=null;
-            // Keep the resume shortcut available while a browser video is paused.
-            selection.UpdateFocus(native!=null?null:next ?? (page!=null && owner.Settings.Suspended?page:null),
-                native==null && PlayerTarget.Browser()!=null);
+            // Keep the shortcuts available while a browser video is paused.
+            selection.UpdateFocus(native!=null?null:next ?? (page!=null && owner.Settings.Suspended?page:null));
             Answer(page);
             if(owner.Enabled)heldSince=Environment.TickCount64;
             if(!owner.Enabled && Holding && next==overlay!.Target){
@@ -345,7 +349,7 @@ sealed class Players : IDisposable
         surface?.Dispose();
         owner.PlayerStatus(null);
     }
-    public void Dispose(){timer.Stop();watch.Stop();owner.Changed-=SettingsChanged;SystemEvents.DisplaySettingsChanged-=DisplayChanged;selection.Dispose();DropBrowser();Stop();}
+    public void Dispose(){timer.Stop();watch.Stop();owner.Changed-=SettingsChanged;owner.PairPressed-=Pair;SystemEvents.DisplaySettingsChanged-=DisplayChanged;selection.Dispose();DropBrowser();Stop();}
 }
 
 sealed class PlayerOverlay:Form

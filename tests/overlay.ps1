@@ -66,7 +66,7 @@ function Front{
   throw 'The test page did not open'
 }
 $failed=if($packed -match '^PASS'){0}else{1}
-function Check($name,$options,[string]$Cover,[switch]$Settings,[int]$Shortcut,$expect){
+function Check($name,$options,[string]$Cover,[switch]$Settings,[int]$Shortcut=1,$expect){
   $data=Join-Path $env:RUNNER_TEMP "overlay-$Label-$name"
   New-Item -ItemType Directory -Force $data | Out-Null
   $all=@{mode='efficient';power='always';compare=$true;split=50;indicator=$true;players=$true;upscale=$true;frames=1;fgEngine='lsfg'}
@@ -121,6 +121,8 @@ function Check($name,$options,[string]$Cover,[switch]$Settings,[int]$Shortcut,$e
   if($Cover){[Win]::Uncover()}
   Start-Sleep 2
 }
+# The app always starts paused. One press of the shortcut starts it.
+Check startup @{} -Shortcut 0 -expect 'no status|suspended=True .*picture=none'
 Check plain @{} -expect 'picture=shown '
 Check covered @{} -Cover clear -expect 'picture=shown '
 Check ghost @{} -Cover ghost -expect 'picture=shown .*under pwsh \('
@@ -129,9 +131,9 @@ Check below @{} -Cover below -expect 'picture=shown '
 Check solid @{} -Cover solid -expect 'picture=shown .*under pwsh \('
 Check raised @{} -Cover raised -expect 'picture=shown .*under pwsh \('
 Check settings @{} -Settings -expect 'picture=shown under settings'
-Check shortcut-on @{suspended=$true;frames=1} -Shortcut 1 -expect 'suspended=False .*picture=shown '
-Check shortcut-off-on @{} -Shortcut 2 -expect 'suspended=False .*picture=shown '
-Check shortcut-off @{} -Shortcut 3 -expect 'suspended=True '
+Check shortcut-on @{suspended=$true;frames=1} -expect 'suspended=False .*picture=shown '
+Check shortcut-off-on @{} -Shortcut 3 -expect 'suspended=False .*picture=shown '
+Check shortcut-off @{} -Shortcut 2 -expect 'suspended=True '
 Check aggressive @{mode='aggressive'} -expect 'picture=shown '
 # A small, slow video leaves time to generate frames in software.
 Open "$page#slow"

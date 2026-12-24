@@ -20,6 +20,8 @@ __pycache__/
 !/tests/locate-page.html
 !/tests/locate.ps1
 !/tests/overlay.ps1
+!/tests/shortcut.cjs
+!/tests/startup/
 *.pt
 *.pth
 *.safetensors

@@ -29,6 +29,7 @@ sealed class VideoSelection : NativeWindow, IDisposable
             window?"Ctrl + Alt + F10   Entire window   ·   Repeat to stop":"Video shortcuts are in use by another app.");
         scale=RegisterHotKey(Handle,6,0x4003,(uint)Keys.F8);
         if(scale)owner.CaptureHint="Ctrl + Alt + F8   Scale or unscale      ·      "+owner.CaptureHint;
+        RegisterPair();
         owner.ScalePressed+=PressScale;
         countdown.Tick+=(_,_)=>Tick();
     }
@@ -44,11 +45,17 @@ sealed class VideoSelection : NativeWindow, IDisposable
     bool StopScale()
     {
         if(!owner.Scaling)return false;
+        Unscale();
+        return true;
+    }
+    public void Unscale()
+    {
+        picker?.Close();
+        countdown.Stop();
         target=null;
         owner.Selected=false;
         owner.Suspend();
         owner.ScaleStatus(0);
-        return true;
     }
     void Tick()
     {
@@ -56,27 +63,37 @@ sealed class VideoSelection : NativeWindow, IDisposable
         countdown.Stop();
         ScaleForeground();
     }
-    void ScaleForeground()
+    // Page is the browser to scale when the FrameRefine window is in front of it.
+    public string ScaleForeground(PlayerTarget? page=null)
     {
+        picker?.Close();
+        countdown.Stop();
         string notice;
-        try{notice=StartScale();}
+        try{notice=StartScale(page);}
         catch(Exception e){Players.Trace(e.Message);notice="That window could not be scaled.";}
         owner.ScaleStatus(0,notice);
+        return notice;
     }
-    string StartScale()
+    string StartScale(PlayerTarget? page)
     {
         if(!owner.Resume())return owner.Settings.Power=="off"?"Enhancement is disabled in Power.":"Waiting for AC power. Change Power to scale on battery.";
-        var active=PlayerTarget.WindowTarget();
+        var active=page ?? PlayerTarget.WindowTarget();
         // Browsers and the known players find their own picture. Any other
         // window, such as a game, is captured whole.
-        if(active==null)return owner.BrowserVideo?"":"Switch to a video or game before the countdown ends.";
+        if(active==null)return owner.BrowserVideo?"":"Switch to a video or game, then scale it.";
         if(PlayerTarget.BrowserWindow(active.Handle) && owner.BrowserVideo)return "";
-        if(!owner.Settings.Players)return "Turn on Enhance local players to scale this window.";
-        if(PlayerTarget.Browser()!=null)return "Looking for a playing video in this window.";
+        if(!owner.Settings.Players)return "Turn on Enhance videos without the extension to scale this window.";
+        if((page ?? PlayerTarget.Browser())!=null)return "Looking for a playing video in this window.";
         if(PlayerTarget.Find(_=>false,true)!=null)return "";
         target=active;
         owner.Selected=true;
         return "";
+    }
+    void Select(PlayerTarget chosen)
+    {
+        if(!owner.Resume())return;
+        target=chosen;
+        owner.Selected=true;
     }
     public PlayerTarget? Current
     {
@@ -98,18 +115,18 @@ sealed class VideoSelection : NativeWindow, IDisposable
         return player?.Foreground==true && GetGUIThreadInfo(0,ref gui) && gui.caret==IntPtr.Zero && gui.menu==IntPtr.Zero;
     }
     PlayerTarget? focused;
-    // Shift+Alt+S. Players decides, because it knows what is on screen.
-    public event Action? PairPressed;
     bool xRegistered,fRegistered,pairRegistered;
-    public void UpdateFocus(PlayerTarget? player,bool browser=false)
+    // Shift+Alt+S works in every window, like the Scale button. While another
+    // program owns it, show Ctrl+Alt+F8 instead and keep trying.
+    void RegisterPair()
+    {
+        if(!pairRegistered)pairRegistered=RegisterHotKey(Handle,5,0x4005,(uint)Keys.S);
+        owner.Shortcut(pairRegistered?"Shift + Alt + S":scale?"Ctrl + Alt + F8":"");
+    }
+    public void UpdateFocus(PlayerTarget? player)
     {
         focused=player;
-        if(browser || InPlayer(player) || owner.BrowserShortcut){
-            if(!pairRegistered)pairRegistered=RegisterHotKey(Handle,5,0x4005,(uint)Keys.S);
-        }else if(pairRegistered){
-            UnregisterHotKey(Handle,5);
-            pairRegistered=false;
-        }
+        RegisterPair();
         if(InPlayer(player)){
             if(!xRegistered)xRegistered=RegisterHotKey(Handle,3,0x4006,(uint)Keys.X);
             if(!fRegistered)fRegistered=RegisterHotKey(Handle,4,0x4006,(uint)Keys.F);
@@ -123,28 +140,26 @@ sealed class VideoSelection : NativeWindow, IDisposable
     {
         if(m.Msg!=0x312){base.WndProc(ref m);return;}
         try{
-            if((int)m.WParam==5){PairPressed?.Invoke();return;}
+            if((int)m.WParam==5){owner.PressPair();return;}
             if((int)m.WParam is 3 or 4){
-                if(InPlayer(focused))owner.Toggle((int)m.WParam==4);
+                if(InPlayer(focused))owner.Toggle((int)m.WParam==4,true);
                 return;
             }
             if((int)m.WParam==6){
-                picker?.Close();
-                countdown.Stop();
                 if(!StopScale())ScaleForeground();
                 return;
             }
             if(picker!=null){picker.Close();return;}
             if(Current!=null){target=null;owner.Selected=false;return;}
-            if(!owner.Enabled || !owner.Settings.Players)return;
+            if(!owner.PowerAllowed || !owner.Settings.Players)return;
             var active=PlayerTarget.WindowTarget();
             if(active==null)return;
-            if((int)m.WParam==2){target=active;owner.Selected=true;return;}
+            if((int)m.WParam==2){Select(active);return;}
             var select=new RegionPicker(active.Video);
             picker=select;
             select.FormClosed+=(_,_)=>{
                 picker=null;
-                if(select.Result is Rectangle crop){target=active with {Video=crop};owner.Selected=true;}
+                if(select.Result is Rectangle crop)Select(active with {Video=crop});
             };
             select.Show();
             select.Activate();

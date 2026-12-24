@@ -29,17 +29,17 @@ AI upscaling and frame generation for browser videos, desktop players, pictures 
 ## Get started
 
 1. Download **FrameRefine-Setup.exe** from the [newest release](https://github.com/Tanmaym0607/FrameRefine/releases) and run it on 64-bit Windows. The installer is not signed, so Windows may warn about it.
-2. Play a video in your browser. FrameRefine finds it by itself.
-3. Press **Shift+Alt+S** to turn the enhancement off and on.
+2. Play a video in your browser.
+3. Press **Shift+Alt+S** to scale it, and again to stop.
 
 For the best picture, also load the extension. [The setup guide](Setup.html) shows how. It gives FrameRefine the original frames directly.
 
 | Shortcut | What it does |
 | --- | --- |
-| **Shift+Alt+S** | Scale the video in this window, or pause |
+| **Shift+Alt+S** | Scale the window in front, or stop |
 | **Ctrl+Shift+X** | Upscaling on or off |
 | **Ctrl+Shift+F** | Frame generation on or off |
-| **Ctrl+Alt+F8** | Scale the window in front |
+| **Ctrl+Alt+F8** | The same, if another program uses Shift+Alt+S |
 
 ## The models
 
@@ -135,11 +135,11 @@ FP8 stores numbers in 8 bits instead of 16. The AI cores of RTX 40 and 50 cards 
 
 ### Browser video without the extension
 
-FrameRefine finds playing videos in the foreground Chrome, Edge, Brave, Opera, Vivaldi or Firefox window by itself, in normal and fullscreen windows. It watches which part of the window keeps changing, snaps to the edges of the picture and draws the enhanced picture over it. Frames stay in memory. Turn off **Enhance players and browsers without the extension** to stop this.
+While scaling is on, FrameRefine finds playing videos in the foreground Chrome, Edge, Brave, Opera, Vivaldi or Firefox window, in normal and fullscreen windows. It watches which part of the window keeps changing, snaps to the edges of the picture and draws the enhanced picture over it. Frames stay in memory. Turn off **Enhance players and browsers without the extension** to stop this.
 
 FrameRefine keeps playback smooth on its own here. When the graphics card cannot keep up, it drops extra passes first and then uses a lighter preset. The badge shows the preset in use.
 
-Press **Shift+Alt+S** in any browser window to scale the video in it at once, and again to stop. A short message confirms it.
+Press **Shift+Alt+S** to scale the window in front at once, and again to stop. A short message confirms it.
 
 The browser has already enlarged the video when FrameRefine captures it. FrameRefine works out the original size, such as 640 × 360, computes the original frame back and gives that to the model. Buttons and subtitles stay as they are. The status line shows the size it found. The extension receives the original frames directly, which also works when a driver enlarges the video in its own way. When the extension reports a video, capture steps aside. Protected video appears black to screen capture and stays untouched. Detection needs movement, so a still scene can take a moment to start. The picture stays while the FrameRefine window is open, so setting changes are visible right away. If nothing appears, `browser-status.json` in `%LOCALAPPDATA%\FrameRefine` says whether a video was found and which program covers it.
 
@@ -149,9 +149,9 @@ FrameRefine works on the video you are using. About a second after another windo
 
 ### Controls
 
-Press **Scale** in the desktop window or the extension popup, then switch to your video or game. After five seconds FrameRefine scales the window in front. Press **Unscale** to stop, or the button again during the countdown to cancel. **Ctrl+Alt+F8** does the same at once. Unscale and **Shift+Alt+S** share one pause state. Browser videos and supported players are still picked up automatically while FrameRefine is not paused. Other windows are captured whole until they lose focus.
+Press **Scale** in the desktop window or the extension popup, then switch to your video or game. After five seconds FrameRefine scales the window in front. Press **Unscale** to stop, or the button again during the countdown to cancel. **Shift+Alt+S** and **Ctrl+Alt+F8** do the same at once. FrameRefine always starts paused, also with Windows and after an update. After you press Scale, browser videos and supported players are picked up automatically until you press Unscale or quit. Other windows are captured whole until they lose focus.
 
-Press **Shift+Alt+S** to suspend or restore the selected pair of effects. Use **Ctrl+Shift+X** for upscaling and **Ctrl+Shift+F** for frame generation while the player is focused. Click the video first on pages with multiple controls. Both the popup and the dashboard also offer independent switches. Adaptive frame generation retains its FPS cap. Switching both effects off releases rendering resources. Existing AC and power restrictions still apply.
+**Shift+Alt+S** starts and stops the selected pair of effects. If another program owns that shortcut, FrameRefine shows **Ctrl+Alt+F8** instead. Use **Ctrl+Shift+X** for upscaling and **Ctrl+Shift+F** for frame generation while the player is focused. Click the video first on pages with multiple controls. Both the popup and the dashboard also offer independent switches. Adaptive frame generation retains its FPS cap. Switching both effects off releases rendering resources. While FrameRefine is paused, these two shortcuts start their effect, and changed settings wait for the next Scale. Existing AC and power restrictions still apply.
 
 Frame generation has two types. **Adaptive frame gen** adds as many frames as it takes to reach a target FPS, or the display refresh rate with Auto. **Fixed** multiplies the frame rate of the video by 2× to 6×. Show FPS puts input / output FPS at the upper left. Scaling and Frame generation each have their own Show indicator switch for the badge at the upper right.
 

@@ -55,6 +55,8 @@ jobs:
           node tests/frame-rate.cjs
           node tests/lite-pieces.cjs
           node tests/lite-budget.cjs
+          node tests/shortcut.cjs
+          dotnet run --project tests/startup
           ./tools/build.ps1
           $check=Join-Path $env:RUNNER_TEMP 'installer-check'
           $process=Start-Process dist/FrameRefine-Setup.exe -ArgumentList '--extract',$check -Wait -PassThru

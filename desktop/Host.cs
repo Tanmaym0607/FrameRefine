@@ -32,7 +32,7 @@ record Metrics(string State, string Reason="", string Source="", string Output="
     string Viewport="",string Path="",int Generated=0,string Client="",bool Fullscreen=false,bool Focused=false,bool Playing=false,string Timing="",string Note="");
 record Message(string Type, Options? Settings, double Score, Metrics? Stats, PlayerBounds? Bounds, string? Field=null, JsonElement Value=default, bool? Scaled=null);
 record State(Options Settings,bool Online,bool Enabled,bool Selected,Metrics? Stats,Residual? Residual,DisplayInfo? Display,bool LsfgActive,string LsfgStatus,ScaleInfo? Scale=null,int ScaleRequest=0,bool ScaleOn=false);
-record ScaleInfo(bool On,int Count,string Notice);
+record ScaleInfo(bool On,int Count,string Notice,string Key);
 record Residual(string Sha256,string Data)
 {
     public static Residual? Load()
@@ -134,7 +134,9 @@ sealed class Coordinator
     [StructLayout(LayoutKind.Sequential)]
     struct PowerStatus {public byte Line,Battery,Percent,Saver; public uint Left,Full;}
 
-    public Options Settings {get;private set;}=Bridge.Load();
+    // Every start is paused, also with Windows, after an update and when the
+    // extension opens the app. Scale or a shortcut begins, never the last session.
+    public Options Settings {get;private set;}=Bridge.Load() with{Suspended=true};
     public bool Online {get;private set;}
     public bool Enabled => !Settings.Suspended && (Settings.Upscale || Settings.Frames!=1) && PowerAllowed;
     public bool PowerAllowed => Settings.Power=="always" || (Settings.Power=="ac" && Online);
@@ -142,9 +144,7 @@ sealed class Coordinator
     public event Action? Show;
     public int Connections => clients.Count;
     public string? Error {get;private set;}
-    private sealed record Report(double Score,Metrics? Stats,long At,IntPtr Window,bool Shortcut,double Reported,bool? Scaled,string Browser,long Used);
-    public bool BrowserShortcut => clients.Values.Any(r=>r.Shortcut && r.Score>0 &&
-        Environment.TickCount64-r.At<900 && r.Window!=IntPtr.Zero && r.Window==PlayerBounds.FocusedBrowser());
+    private sealed record Report(double Score,Metrics? Stats,long At,IntPtr Window,double Reported,bool? Scaled,string Browser,long Used);
     // A video in a window nobody is using keeps playing as it is and leaves the
     // GPU to the game or app in front. Short visits elsewhere do not count.
     static bool InUse(Report r)=>Environment.TickCount64-r.Used<1200;
@@ -169,7 +169,15 @@ sealed class Coordinator
     public int ScaleCount {get;private set;}
     string scaleNotice="";
     public bool Scaling => Enabled && (Selected || Current!=null);
-    public ScaleInfo Scale => new(Scaling,ScaleCount,scaleNotice);
+    public ScaleInfo Scale => new(Scaling,ScaleCount,scaleNotice,ScaleKey);
+    // The shortcut that works. Another program can own Shift + Alt + S.
+    public string ScaleKey {get;private set;}="Shift + Alt + S";
+    public void Shortcut(string key)
+    {
+        if(ScaleKey==key)return;
+        ScaleKey=key;
+        Changed?.Invoke();
+    }
     public event Action? ScalePressed;
     public void PressScale()=>ScalePressed?.Invoke();
     public void ScaleStatus(int count,string notice="")
@@ -179,8 +187,8 @@ sealed class Coordinator
     }
     public bool Resume()
     {
-        if(!Settings.Upscale && Settings.Frames==1)Save(Settings with{Upscale=true});
-        else if(Settings.Suspended)Save(Settings with{Suspended=false});
+        bool none=!Settings.Upscale && Settings.Frames==1;
+        if(none || Settings.Suspended)Save(Settings with{Upscale=Settings.Upscale || none,Suspended=false});
         return Enabled;
     }
     // The exact divider position while it is dragged. Settings keep whole percents.
@@ -255,19 +263,35 @@ sealed class Coordinator
         Online=GetSystemPowerStatus(out var state) && state.Line==1;
         Changed?.Invoke();
     }
+    // Windows and the page can both report one press. The second would undo it.
     long lastPair=-1000;
-    public void TogglePair()
+    bool Again()
     {
         var now=Environment.TickCount64;
-        if(now-lastPair<180)return;
+        if(now-lastPair<180)return true;
         lastPair=now;
+        return false;
+    }
+    // Shift + Alt + S. Players decides, because it knows what is on screen.
+    public event Action? PairPressed;
+    public void PressPair(){if(!Again())PairPressed?.Invoke();}
+    // The Pause and Resume button.
+    public void TogglePair()
+    {
+        if(Again())return;
         var s=Settings;
         if(s.Upscale || s.Frames!=1)Save(s with{Suspended=!s.Suspended});
     }
-    public void Toggle(bool generation)
+    // While everything is paused, a shortcut starts its effect. The switches in
+    // the window only change the setting then.
+    public void Toggle(bool generation,bool shortcut=false)
     {
         var s=Settings;
-        Save(generation ? s with { Frames=s.Frames==1?s.LastFrames:1 } : s with { Upscale=!s.Upscale });
+        bool start=shortcut && s.Suspended;
+        if(start)s=s with{Suspended=false};
+        if(generation)s=s with{Frames=s.Frames==1?s.LastFrames:start?s.Frames:1};
+        else s=s with{Upscale=start || !s.Upscale};
+        Save(s);
     }
     internal void Change(string? field,JsonElement value)
     {
@@ -301,8 +325,6 @@ sealed class Coordinator
     {
         if(!settings.Valid)return;
         if(settings.Mode=="experimental")settings=settings with{Mode="aggressive"};
-        if(Settings.Suspended && (Settings.Frames!=settings.Frames || Settings.Upscale!=settings.Upscale ||
-            Settings.Mode!=settings.Mode))settings=settings with{Suspended=false};
         settings=settings with { LastFrames=settings.Frames!=1 ? settings.Frames :
             Settings.Frames!=1 ? Settings.Frames : Settings.LastFrames };
         try {
@@ -409,9 +431,10 @@ sealed class Coordinator
                 var state=await ui.InvokeAsync(()=>{
                     if(message.Type=="open")Show?.Invoke();
                     if(message.Type=="settings" && message.Settings!=null)Save(message.Settings);
-                    if(message.Type=="togglePair")TogglePair();
+                    bool key=message.Field=="shortcut";
+                    if(message.Type=="togglePair"){if(key)PressPair();else TogglePair();}
                     if(message.Type=="scale")PressScale();
-                    if(message.Type=="toggleUpscale" || message.Type=="toggleFG")Toggle(message.Type=="toggleFG");
+                    if(message.Type=="toggleUpscale" || message.Type=="toggleFG")Toggle(message.Type=="toggleFG",key);
                     if(message.Type=="change"){
                         try {Change(message.Field,message.Value);}
                         catch(Exception e) when(e is InvalidOperationException or FormatException){}
@@ -428,7 +451,7 @@ sealed class Coordinator
                         }
                         long used=score<=0 || !clients.TryGetValue(id,out var before) || PlayerTarget.InUse(window,browser)?Environment.TickCount64:before.Used;
                         if(message.Score>0)lastVideo=Environment.TickCount64;
-                        clients[id]=new(score,message.Stats,Environment.TickCount64,window,shortcut,message.Score,message.Scaled,browser,used);
+                        clients[id]=new(score,message.Stats,Environment.TickCount64,window,message.Score,message.Scaled,browser,used);
                         // Extension 1.9.0 waits for a request per tab. A browser can
                         // keep it in memory after an update, so ask on its behalf.
                         if(message.Scaled==false && message.Score>0 && Enabled && Environment.TickCount64-woke>1500){

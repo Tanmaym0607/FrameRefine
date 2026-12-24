@@ -186,7 +186,7 @@ chrome.runtime.onConnect.addListener(port=>{
         if(report.type==='split'){
           if(Number.isInteger(report.value) && report.value>0 && report.value<100)
             send(host,{type:'change',field:'split',value:report.value});
-        }else send(host,{type:report.type});
+        }else send(host,{type:report.type,field:'shortcut'});
       }
       return;
     }
