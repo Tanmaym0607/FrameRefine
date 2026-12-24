@@ -98,7 +98,7 @@ function world({dir,hz,gpu,extra,draw,transfer,lite,guess=lite,whole,ack=.3,slow
   const context={configure(c){this.config=c;},getConfiguration(){return this.config;},unconfigure(){},getCurrentTexture:()=>{drew=true;return texture();}};
   w.canvas=()=>({width:0,height:0,style:{cssText:''},getContext:()=>context});
   const store=new Map();
-  const scope=w.scope={console:{log(){},warn(){},error:console.error},setTimeout:(f,ms=0)=>w.at(w.main+Math.max(ms,.1),f),clearTimeout(){},queueMicrotask,
+  const scope=w.scope={atob,console:{log(){},warn(){},error:console.error},setTimeout:(f,ms=0)=>w.at(w.main+Math.max(ms,.1),f),clearTimeout(){},queueMicrotask,
     requestAnimationFrame:f=>w.raf.push(f),cancelAnimationFrame(){},performance:{now:()=>w.main},
     localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},addEventListener(){},
     matchMedia:()=>({matches:true,addEventListener(){}}),navigator:{gpu:{

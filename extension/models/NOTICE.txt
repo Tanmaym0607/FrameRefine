@@ -1,8 +1,8 @@
 FSRCNNX © 2017-2021 igv. Licensed under LGPL-3.0-or-later.
 https://github.com/igv/FSRCNN-TensorFlow/releases/tag/1.1
 Original shader sources and weights are included here. See COPYING.LESSER.txt and COPYING.txt.
-FSRCNNX_x2_16-0-4-1-FrameRefine.glsl is the 16-channel network with weights that
-FrameRefine trained further in December 2026, under the same license.
+FSRCNNX_x2_8-0-4-1-FrameRefine.glsl and FSRCNNX_x2_16-0-4-1-FrameRefine.glsl are
+the networks with weights that FrameRefine trained further in December 2026, under the same license.
 FrameRefine adapted the shader passes to WGSL, using clamped reads, packed
 subpixels and half-float intermediate textures. The build-time converter is
 included in models/ in the distribution. To replace the network, copy the

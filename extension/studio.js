@@ -39,7 +39,7 @@ window.openImageStudio=function(state){
   const model=$('imageModel'),scale=$('imageScale'),canvas=$('picture'),box=$('viewport'),wipe=$('wipe');
   const report=text=>$('imageStatus').textContent=text;
   const live=state?.residual;
-  const info={efficient:'Spatial resampling and edge cleanup without a neural network.',balanced:'FSRCNNX 8-channel reconstruction.',
+  const info={efficient:'Small filters that follow each edge, without a neural network.',balanced:'FSRCNNX 8-channel reconstruction.',
     max:'FSRCNNX 16-channel reconstruction. Still images use spatial detail without temporal blending.',
     aggressive:'16-channel neural ensemble with context-based texture synthesis. At 3× and 4× it also runs a second neural stage. Inferred details can be inaccurate.'};
   const architecture=$('imageArchitecture'),transformer=()=>architecture.value==='transformer',light=()=>architecture.value==='lite';

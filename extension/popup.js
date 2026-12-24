@@ -27,7 +27,7 @@
       always:'Transformer Lite stays on, also when your PC cannot keep up. Then it gives up generated frames first.',
       auto:'Holds your frame rate first. Uses Transformer Lite when your PC can keep up, and the CNN when it cannot.',
       adaptive:'Holds your frame rate first. Uses the best CNN mode that your PC can keep up with.',
-      efficient:'Fast spatial reconstruction with light cleanup. Lowest GPU load.',
+      efficient:'Small filters that follow the direction of each edge, with light cleanup. Lowest GPU load.',
       balanced:'An eight-channel neural network restores luminance detail when enlarging a source.',
       max:'16-channel reconstruction. Larger network with crisp edges and fine texture.',
       aggressive:'Combines neural predictions, corrects luminance and synthesizes fine texture using nearby patterns. Detail can be invented, particularly around text.'

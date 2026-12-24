@@ -142,9 +142,12 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
       layout:'auto', vertex:{module,entryPoint:'vertex'},
       fragment:{module,entryPoint:'fragment',targets:[{format}]}
     });
-    await Promise.all(['decode','playerDecode',...hdr?['playerPacked']:[],'restoreY','restoreX','compose','clean','edges','edgesFull','reconstruct','motion','history','stabilize'].map(async name => {
+    await Promise.all(['decode','playerDecode',...hdr?['playerPacked']:[],'restoreY','restoreX','compose','clean','adaptive','edges','edgesFull','reconstruct','motion','history','stabilize'].map(async name => {
       this.pipelines[name] = await this.compile(shaders[name],name);
     }));
+    const table=shaders.adaptiveTable();
+    this.filters=d.createBuffer({size:table.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    d.queue.writeBuffer(this.filters,0,table);
     // Eight bits per color hold an SDR picture and take half the bandwidth.
     this.compact=hdr?'rgba16float':'rgba8unorm';
     const showModule=d.createShaderModule({label:'fgShow',code:shaders.fgShow});
@@ -403,7 +406,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
 
   allocate(w,h,ow,oh,model,views=1,cascade=false,aggressive=false,trial=false,full=null,restore=null,lite=null) {
     this.refined=!lite && (trial || (aggressive && !!model)) && !!this.refiner;
-    const key=[w,h,ow,oh,model,views,+cascade,+aggressive,+this.fgOnly,+trial,this.refined?this.refiner.hash:'',full,restore?.key,+!!lite].join('/');
+    const key=[w,h,ow,oh,model,views,+cascade,+aggressive,+this.fgOnly,+trial,this.refined?this.refiner.hash:'',full,restore?.key,+!!lite,+!!this.adaptive].join('/');
     if (this.allocation===key) return;
     this.release();
     this.allocation=key;
@@ -451,6 +454,10 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.edges=aggressive?outputs:[outputs[0],outputs[1],outputs[0],outputs[1]];
     const pool=[];
     this.prediction=this.planNetwork(this.base,model,pool);
+    if(this.adaptive){
+      this.prediction=this.texture(w,h);
+      this.passes.push({pipeline:this.pipelines.adaptive,inputs:[this.base,{view:{buffer:this.filters}}],output:this.prediction,block:2});
+    }
     if(!model && trial){
       this.prediction=this.texture(w,h);
       this.passes.push({pipeline:this.pipelines.spatial,inputs:[this.base],output:this.prediction});
@@ -603,6 +610,8 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     this.lite=lite;
     const model=!lite && network?.stages && network.status!=='failed' ? desired : 0;
     const aggressive=!this.fgOnly && !lite && level>=3;
+    // Efficient enlarges with filters that follow the edges.
+    this.adaptive=!this.fgOnly && !lite && level===0 && !opts.trial && scale>1.001;
     const effort=opts.effort??2;
     // Keep the full 16-channel network and temporal/detail passes at HD.
     // At high input rates a second mirrored evaluation can exceed the
@@ -632,7 +641,7 @@ globalThis.FrameRefineEngine = class FrameRefineEngine {
     // that saving under load never changes them.
     const steady=!!lite || !this.fgOnly && temporal>0 && rate>1.05;
     this.values.set([ow,oh,+(this.history && (!lite || this.measured)),sharpness,cleanup,temporal,+this.hdr,
-      generation?0:1,compare?(opts.split??50)/100:0,+(!!model || this.refined || !!lite),+(level>=2),+this.priorMotion,opts.white || 1,+aggressive,+cascade,
+      generation?0:1,compare?(opts.split??50)/100:0,+(!!model || this.refined || !!lite || this.adaptive),+(level>=2),+this.priorMotion,opts.white || 1,+aggressive,+cascade,
       +(width!==ow || height!==oh)]);
     // Where the video is in the picture whose motion is measured.
     if(lite)[this.values[3],this.values[4],this.values[5],this.values[11]]=this.restore?.part||[0,0,1,1];

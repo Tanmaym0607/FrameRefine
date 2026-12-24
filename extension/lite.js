@@ -10,7 +10,7 @@ globalThis.FrameRefineLite = class FrameRefineLite {
     const size=view.getUint32(4,true);
     if(size>1e6 || 8+size>bytes.length)throw Error('The Lite file is damaged.');
     const head=JSON.parse(new TextDecoder().decode(bytes.subarray(8,8+size)));
-    const {dim,wide,edge,blocks,look,small,floats}=head;
+    const {dim,wide,edge,blocks,look,small,floats}=head,sharp=!!head.sharp;
     const count=(n,a,b)=>Number.isInteger(n) && n>=a && n<=b;
     if(![1,2].includes(head.version) || !count(dim,8,64) || dim%4 || !count(wide,16,128) || wide%4 || !count(edge,0,4) || !count(blocks,1,12) ||
       !Array.isArray(look) || !look.every(i=>count(i,0,blocks-1)) || ![16,32,48,64].includes(small) || 8+size+floats*(head.version===2?2:4)!==bytes.length)
@@ -22,7 +22,7 @@ globalThis.FrameRefineLite = class FrameRefineLite {
       if(!is || is.join()!==shape.join() || at<0 || at+n>floats)throw Error('The Lite file is incomplete: '+name);
       return data.subarray(at,at+n);
     };
-    return {head,dim,wide,edge,blocks,look,small,get};
+    return {head,dim,wide,edge,blocks,look,small,sharp,get};
   }
 
   constructor(device,model,width,height) {
@@ -33,7 +33,7 @@ globalThis.FrameRefineLite = class FrameRefineLite {
 
   // ---- The shaders -------------------------------------------------------------
   sources() {
-    const {dim:C4,wide:D4,edge,blocks,look,small,get}=this.model,C=C4/4,D=D4/4,E=2*D,{half}=this;
+    const {dim:C4,wide:D4,edge,blocks,look,small,sharp,get}=this.model,C=C4/4,D=D4/4,E=2*D,{half}=this;
     const S=half?'vec4<f16>':'vec4f',M=half?'mat4x4<f16>':'mat4x4f',F=half?'f16':'f32';
     const steps=[],rep=(n,f)=>Array.from({length:n},(_,i)=>f(i)).join(''),sum=(n,f)=>Array.from({length:n},(_,i)=>f(i)).join('+');
     // 4 x 4 pieces of a matrix: out groups x in groups, values from f(out,in).
@@ -76,16 +76,24 @@ globalThis.FrameRefineLite = class FrameRefineLite {
     const four=[[0,0],[1,0],[0,1],[1,1]];
     // 24 numbers for each 2 x 2 pixels: 4 brightness, 16 of the last result, 2 color,
     // trust and its opposite. big: the picture enlarged without a model.
+    // sharp: with the cubic of Efficient, as newer files were trained. Else soft.
+    const side=sharp?6:4,first=sharp?2:1;
+    const enlarge=sharp?`let i=14+bx+by*6;
+          for(var s=0;s<4;s++){let dx=(s&1)*2-1;let dy=(s>>1)*12-6;
+            for(var j=-1;j<3;j++){let r=i+dy*j;v[s]+=k4[j+1]*dot(k4,vec4f(l[r-dx],l[r],l[r+dx],l[r+2*dx]));}}`:
+      `let i=5+bx+by*4;
+          for(var s=0;s<4;s++){let dx=(s&1)*2-1;let dy=(s>>1)*2-1;v[s]=(9.*l[i]+3.*(l[i+dx]+l[i+dy*4])+l[i+dx+dy*4])/16.;}`;
+    const own=[0,1].flatMap(y=>[0,1].map(x=>`l[${(first+y)*side+first+x}]`)).join();
     add('pack',[],[['pic','pic'],['old','old'],['fit','fit']],[['o','packed'],['big','big']],`
         let p=q*2;let last=vec2i(textureDimensions(pic))-1;let k=vec3f(.2126,.7152,.0722);
-        var l:array<f32,16>;for(var y=0;y<4;y++){for(var x=0;x<4;x++){l[y*4+x]=dot(textureLoad(pic,clamp(p+vec2i(x,y)-1,vec2i(0),last),0).rgb,k);}}
+        ${sharp?'let k4=vec4f(-9.,111.,29.,-3.)/128.;':''}
+        var l:array<f32,${side*side}>;for(var y=0;y<${side};y++){for(var x=0;x<${side};x++){l[y*${side}+x]=dot(textureLoad(pic,clamp(p+vec2i(x,y)-${first},vec2i(0),last),0).rgb,k);}}
         var color=vec2f(0.);var trust=0.;for(var i=0;i<4;i++){let a=min(p+vec2i(i&1,i>>1),last);color+=textureLoad(pic,a,0).rb;trust+=textureLoad(fit,a,0).x;}
-        let m=vec4f(l[5],l[6],l[9],l[10]);let mean=dot(m,vec4f(.25));trust*=.25;
+        let m=vec4f(${own});let mean=dot(m,vec4f(.25));trust*=.25;
         textureStore(o,q,0,m);var news:array<vec4f,4>;
-        for(var j=0;j<4;j++){
-          let bx=j&1;let by=j>>1;let i=5+bx+by*4;var v:vec4f;
-          for(var s=0;s<4;s++){let dx=(s&1)*2-1;let dy=(s>>1)*2-1;v[s]=(9.*l[i]+3.*(l[i+dx]+l[i+dy*4])+l[i+dx+dy*4])/16.;}
-          let a=min(p+vec2i(bx,by),last);textureStore(big,p+vec2i(bx,by),v);news[j]=(textureLoad(old,a,0)-v)*textureLoad(fit,a,0).x;
+        for(var n=0;n<4;n++){
+          let bx=n&1;let by=n>>1;var v=vec4f(0.);${enlarge}
+          let a=min(p+vec2i(bx,by),last);textureStore(big,p+vec2i(bx,by),v);news[n]=(textureLoad(old,a,0)-v)*textureLoad(fit,a,0).x;
         }
         textureStore(o,q,1,vec4f(news[0].xy,news[1].xy));textureStore(o,q,2,vec4f(news[0].zw,news[1].zw));
         textureStore(o,q,3,vec4f(news[2].xy,news[3].xy));textureStore(o,q,4,vec4f(news[2].zw,news[3].zw));

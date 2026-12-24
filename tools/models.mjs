@@ -3,11 +3,12 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-// The 16-channel network runs with weights that were trained further. The
-// original file, d5a24a271e5d9a3f7f7a053b150c460a44c25b3cf7f770857d57cc3a2e1c9965,
-// lies next to it and works here as well.
+// Both networks run with weights that were trained further. The original files,
+// e800dbc5c1c95185cc82216c597724533ff5f2880179f256eef600f03e8dc2ae and
+// d5a24a271e5d9a3f7f7a053b150c460a44c25b3cf7f770857d57cc3a2e1c9965,
+// lie next to them and work here as well.
 const digests = {
-  8: ['','e800dbc5c1c95185cc82216c597724533ff5f2880179f256eef600f03e8dc2ae'],
+  8: ['-FrameRefine','d41281f74d98ab31e48e915f1476126d3bc0d7faed09b445d2ec0eee78e8b3cc'],
   16: ['-FrameRefine','dc49ec63520095600c1f686ec2a5265c9f11f4dd2c7b9f95fee7a10c998fa752']
 };
 const models = {};

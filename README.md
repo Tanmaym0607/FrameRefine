@@ -56,13 +56,15 @@ Brightness accuracy in dB on test pictures that training never used, from the tr
 | Network alone | Clean | Damaged | Text | Small text | Noisy | Moving |
 | --- | --- | --- | --- | --- | --- | --- |
 | Original CNN | 33.93 | 29.28 | 33.15 | 19.14 | 21.88 | 29.11 |
+| Balanced, original | 33.72 | 29.26 | 32.88 | 18.99 | 22.09 | 29.04 |
+| Balanced, trained | 33.72 | 29.56 | 33.29 | 19.85 | 23.24 | 29.13 |
 | Trained CNN | 34.12 | 29.69 | 33.94 | 20.21 | 23.58 | 29.39 |
-| Transformer Lite | 34.26 | 30.32 | 34.96 | 20.93 | 26.84 | **30.98** |
-| Transformer | **35.64** | **31.39** | **39.23** | **22.54** | **28.05** | 30.73 |
+| Transformer Lite | 34.31 | 30.13 | 35.41 | 21.02 | 26.39 | 30.45 |
+| Transformer | **35.64** | **31.39** | **39.23** | **22.54** | **28.05** | **30.73** |
 
 ### CNN: trained further
 
-The CNN is FSRCNNX by igv with 16 channels. FrameRefine trained its weights further, at the same size. Edges get fewer steps and noise stands out less.
+The CNN is FSRCNNX by igv, with 16 channels in Quality and Aggressive and 8 in Balanced. FrameRefine trained the weights of both further, at the same size. Edges get fewer steps and noise stands out less.
 
 ![Bicubic, original CNN, trained CNN and ground truth](docs/images/cnn.webp)
 
@@ -70,6 +72,7 @@ The CNN is FSRCNNX by igv with 16 channels. FrameRefine trained its weights furt
 
 - **Quality:** the network alone gains 0.2 dB on clean and 1.7 dB on noisy pictures. That closes 18% of the gap between the original CNN and the full Transformer.
 - **In the app the gain is smaller.** The Aggressive mode already sharpens and cleans up. On our test video the new weights add 0.14 dB, or 0.08 dB when the video is badly compressed.
+- **Efficient has no network:** 96 small filters follow the direction, strength and clearness of each edge. Before 1.20 it used one fixed cubic filter.
 - **Not better every time:** of ten clean crops from the training report, the trained network wins on seven.
 - **Speed:** 2.36 ms instead of 2.29 ms for a 1080p frame.
 
@@ -95,7 +98,7 @@ It keeps the gated blocks of a transformer and leaves out attention. We trained 
 | **Always on** | Keeps Lite, whatever it costs |
 | **Adaptive** | Uses the CNN while Lite takes longer per frame than the video and frame generation leave |
 
-- **Quality:** Lite closes 37% of the gap between the original CNN and the full Transformer. In the Aggressive mode it adds 0.82 dB on our test video, or 0.33 dB when the video is badly compressed.
+- **Quality:** Lite closes 40% of the gap between the original CNN and the full Transformer. In the Aggressive mode it adds 0.82 dB on our test video, or 0.33 dB when the video is badly compressed.
 - **Speed:** 7.41 ms for a 1080p frame on its own. In a real fullscreen HDR video we measured about 16 ms on an RTX 5060 laptop. A 60 FPS video leaves 16.7 ms, so 60 FPS with frame generation usually needs the CNN there. We are working on this.
 
 ### Transformer: for pictures and video files
